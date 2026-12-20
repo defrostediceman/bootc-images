@@ -3,3 +3,5 @@
 (allow init_t user_home_t (file (read write append ioctl lock)))
 (allow init_t admin_home_t (file (read write append ioctl lock)))
 (allow init_t user_tmp_t (file (read write append ioctl lock)))
+; `run0 bootc ...`: the same command already works from a root shell.
+(allow unconfined_t install_exec_t (file (entrypoint)))

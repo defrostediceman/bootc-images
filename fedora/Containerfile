@@ -5,10 +5,22 @@ RUN set -euo pipefail; \
     [ "$(grep -c -- '- bootupd.yaml' "$m")" = 1 ]; \
     sed -i '\#- bootupd.yaml#d' "$m"; \
     /usr/libexec/bootc-base-imagectl build-rootfs --manifest=minimal /target-rootfs
+RUN set -euo pipefail; \
+    commit=31bc5977f028c9fba6ed97c08ef721e718c1cd15; \
+    mkdir /tmp/s; cd /tmp/s; \
+    curl -fsSL --retry 3 --remote-name-all \
+        "https://raw.githubusercontent.com/defrostediceman/stowah/$commit/{stowah,systemd/stowah.service,systemd/stowah.timer}"; \
+    printf '%s  %s\n' \
+        76157f8eca794d7cab1979058bb84538bb958a8ba774b98251994df65c344a24 stowah \
+        bf657caed0066b5354910a5692616f65c19d8c4dc6bc1d35cc82f47b95689451 stowah.service \
+        6b603931b9c0fa503c03f9ecc5f01766f86f62e8c730b998ad026a1e6106cc08 stowah.timer | sha256sum -c; \
+    install -Dm0755 stowah /stowah/usr/bin/stowah; \
+    install -Dm0644 -t /stowah/usr/lib/systemd/system stowah.service stowah.timer
 
 FROM scratch
 COPY --from=builder /target-rootfs/ /
 COPY system-files/ /
+COPY --from=builder /stowah/ /
 RUN set -euo pipefail; \
     dnf -y upgrade bootc; \
     dnf -y install --setopt=install_weak_deps=False \
@@ -21,8 +33,9 @@ RUN set -euo pipefail; \
     for p in bootupd grub2-common shim-x64 shim-aa64; do \
         if rpm -q --quiet "$p"; then echo "$p is back" >&2; exit 1; fi; \
     done; \
-    semodule -i /usr/share/selinux/packages/run0-files.cil; \
-    systemctl enable sshd systemd-networkd systemd-resolved systemd-timesyncd; \
+    semodule -i /usr/share/selinux/packages/run0.cil; \
+    systemctl enable sshd systemd-networkd systemd-resolved systemd-timesyncd stowah.service stowah.timer \
+        confext-unmerge; \
     rm -rf /boot/efi /run/dnf /var/log/* /var/cache/* /var/lib/*
 
 # Installing the policy above regenerates file_contexts.homedirs for /home, while the
@@ -32,8 +45,11 @@ RUN set -euo pipefail; \
     f=/etc/selinux/targeted/contexts/files/file_contexts.subs_dist; \
     sed -i -E '\#^/home[[:space:]]+/var/home[[:space:]]*$#d; \#^\#?[[:space:]]*/var/home[[:space:]]+/home[[:space:]]*$#d' "$f"; \
     echo '/var/home /home' >> "$f"; \
+    echo '/var/lib/extensions.mutable/etc /etc' >> "$f"; \
     matchpathcon /var/home/a | grep -q ':user_home_dir_t:'; \
-    matchpathcon /var/home/a/.ssh/authorized_keys | grep -q ':ssh_home_t:'
+    matchpathcon /var/home/a/.ssh/authorized_keys | grep -q ':ssh_home_t:'; \
+    matchpathcon /var/lib/extensions.mutable/etc | grep -q ':etc_t:'; \
+    matchpathcon /var/lib/extensions.mutable/etc/shadow | grep -q ':shadow_t:'
 
 RUN bootc container lint --fatal-warnings
 LABEL containers.bootc=1

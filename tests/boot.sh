@@ -42,7 +42,8 @@ qemu-system-x86_64 -machine q35,accel=kvm -cpu host -smp 2 -m 2048 -display none
 vm=$!
 
 run() {
-    ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 -o LogLevel=ERROR \
+    ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
+        -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
 }
 for ((i = 0; i < 60; i++)); do
@@ -54,7 +55,27 @@ run true || {
     echo "boot: no SSH after two minutes" >&2
     exit 1
 }
-run bash -s < "$(dirname "$0")/checks.sh" || {
-    run journalctl -b -p warning --no-pager | tail -n 40
+checks() {
+    cat "$(dirname "$0")/lib.sh" "$(dirname "$0")/$1" | run bash -s || {
+        run journalctl -b -p warning --no-pager | tail -n 40
+        exit 1
+    }
+}
+reboot() {
+    local before now
+    before=$(run cat /proc/sys/kernel/random/boot_id)
+    run systemctl reboot || true # the connection may just go quiet; ServerAlive ends it
+    for ((i = 0; i < 60; i++)); do
+        now=$(run cat /proc/sys/kernel/random/boot_id 2> /dev/null) && [[ $now != "$before" ]] && return
+        sleep 2
+    done
+    tail -n 60 "$work/console"
+    echo "boot: no SSH two minutes after a reboot" >&2
     exit 1
 }
+checks checks.sh
+reboot
+checks confext.sh
+run 'head -c 1M /dev/urandom > /var/lib/confexts/broken.raw'
+reboot
+echo "ok   boots with a broken confext"
