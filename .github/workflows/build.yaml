@@ -27,12 +27,14 @@ jobs:
           - {arch: amd64, runner: ubuntu-24.04}
           - {arch: arm64, runner: ubuntu-24.04-arm}
     runs-on: ${{ matrix.runner }}
+    # Holds the signing key & only works on main, so a pull request never sees it.
+    environment: ${{ github.ref == 'refs/heads/main' && 'publish' || '' }}
     timeout-minutes: 45
     permissions:
       contents: read
       packages: write
     env:
-      CAN_SIGN: ${{ secrets.COSIGN_PRIVATE_KEY != '' }}
+      CAN_SIGN: ${{ secrets.SIGNING_PRIVATE_KEY != '' }}
     steps:
       - uses: defrostediceman/actions/checkout@main
       - uses: defrostediceman/actions/setup-just@main
@@ -55,6 +57,7 @@ jobs:
     needs: [lint, build]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    environment: publish
     timeout-minutes: 20
     permissions:
       contents: read
@@ -64,9 +67,9 @@ jobs:
       - uses: defrostediceman/actions/setup-just@main
       - env:
           TOKEN: ${{ github.token }}
-          KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+          KEY: ${{ secrets.SIGNING_PRIVATE_KEY }}
         run: |
-          [ -n "$KEY" ] || { echo "::warning::not published: the COSIGN_PRIVATE_KEY secret is not set"; exit 0; }
+          [ -n "$KEY" ] || { echo "::warning::not published: the SIGNING_PRIVATE_KEY secret is not set"; exit 0; }
           trap 'rm -f "$RUNNER_TEMP/key"' EXIT
           (umask 077; printf '%s\n' "$KEY" > "$RUNNER_TEMP/key")
           podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
