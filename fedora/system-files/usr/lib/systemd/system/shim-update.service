@@ -1,0 +1,12 @@
+[Unit]
+Description=Start systemd-boot through shim & keep both current
+ConditionFirmware=uefi
+RequiresMountsFor=/boot
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/shim-update
+
+[Install]
+WantedBy=multi-user.target

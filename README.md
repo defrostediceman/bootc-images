@@ -10,7 +10,7 @@ Small [bootc](https://bootc-dev.github.io/bootc/) base images to build machines 
 
 The minimal Fedora bootc system, changed in these ways:
 
-- It boots with systemd-boot and a composefs root. GRUB, shim and bootupd are left out.
+- It boots with systemd-boot and a composefs root. GRUB and bootupd are left out. It can use [Secure Boot](#secure-boot).
 - systemd does the work: networkd, resolved & timesyncd, with nftables. There is no NetworkManager, firewalld or chrony.
 - networkd runs DHCP on every wired port. Any `.network` file that sorts before `89-` replaces that for its port.
 - `run0` replaces sudo, and asks members of `wheel` for their password. To drop that for accounts with only an SSH key, add a
@@ -43,7 +43,26 @@ Install it with the composefs backend:
 bootc install to-disk --composefs-backend --generic-image /dev/DISK
 ```
 
-It is not signed for Secure Boot.
+## Secure Boot
+
+No key of your own is needed. Microsoft signed Fedora's shim, and Fedora signed systemd-boot and the kernel. But Fedora 45's shim does
+not know the certificate that systemd-boot is signed with, so each machine has to approve it once. Fedora
+[plans to fix that](https://fedoraproject.org/wiki/Changes/OfficiallySignedSystemdBoot).
+
+1. Install with Secure Boot off, and boot. `shim-update.service` then puts shim in front of systemd-boot, which
+   [bootc does not do yet](https://github.com/bootc-dev/bootc/pull/2512), and keeps both current from then on.
+2. Run `mokutil --import /usr/share/secure-boot/fedora-systemd-boot.der`, choose a one-time password and reboot.
+3. On the machine's screen, press a key, then choose *Enroll MOK*, *Continue*, *Yes*, and type that password.
+4. Turn Secure Boot on in the firmware.
+
+On arm64, shim is signed only by Microsoft's 2023 certificate, so check that `mokutil --db` lists `UEFI CA 2023` before step 4. The tests
+boot amd64 only.
+
+Turned on before step 3, the machine does not boot until it is off again. The certificate is Fedora's `fedora-signer-20250530`, SHA-256
+`3aa150b943bb3311fdae126376a1592ea98e8922e0f98fe539a30f418a90ce6e`.
+
+It covers shim, systemd-boot, the kernel and its modules, but not the initramfs or the kernel's arguments. Modules from elsewhere, such as NVIDIA's,
+need a key of your own.
 
 ## Signatures
 

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Start systemd-boot through Fedora's shim, which firmware trusts with Secure Boot on, & keep both current.
+# bootc installs only systemd-boot: https://github.com/bootc-dev/bootc/pull/2512
+set -euo pipefail
+case $(uname -m) in
+    x86_64) arch=x64 ;;
+    aarch64) arch=aa64 ;;
+esac
+src=/usr/lib/shim
+efi=$(bootctl --print-esp-path)/EFI
+put() {
+    cmp -s "$1" "$2" && return
+    cp "$1" "$2.new" || {
+        rm -f "$2.new"
+        return 1
+    }
+    sync "$2.new"
+    # Held open, so that FAT frees the old file only once the new one is on the disk.
+    [[ ! -e $2 ]] || exec 3< "$2"
+    mv -f "$2.new" "$2"
+    sync -f "$2"
+    exec 3<&-
+    echo "updated $2"
+}
+# After an OS rollback, keep the newer files: the firmware may have been told to refuse older ones.
+has=$(cat "$efi/shim.version" 2> /dev/null || true)
+if [[ $(printf '%s\n' "$has" "$(< "$src/version")" | sort -V | tail -n 1) != "$(< "$src/version")" ]]; then
+    echo "keeping the newer $has"
+    exit
+fi
+put "$src/version" "$efi/shim.version"
+# The firmware starts one of these. Shim goes in last, as it needs the file beside it to be there.
+for first in "$efi/BOOT/BOOT${arch^^}.EFI" "$efi/systemd/systemd-boot$arch.efi"; do
+    [[ -e $first ]] || continue
+    put "$src/systemd-boot$arch.efi" "${first%/*}/grub$arch.efi" # the name shim looks for
+    put "$src/mm$arch.efi" "${first%/*}/mm$arch.efi"
+    put "$src/shim$arch.efi" "$first"
+done

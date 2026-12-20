@@ -16,15 +16,30 @@ RUN set -euo pipefail; \
         6b603931b9c0fa503c03f9ecc5f01766f86f62e8c730b998ad026a1e6106cc08 stowah.timer | sha256sum -c; \
     install -Dm0755 stowah /stowah/usr/bin/stowah; \
     install -Dm0644 -t /stowah/usr/lib/systemd/system stowah.service stowah.timer
+# Shim without its package, which needs GRUB, & the systemd-boot that Fedora signed. Kept apart from the
+# systemd-boot package, so that only a pair that was checked here reaches a machine's boot partition.
+COPY system-files/usr/share/secure-boot/fedora-systemd-boot.der /tmp/
+RUN set -euo pipefail; \
+    case $(uname -m) in x86_64) arch=x64 ca=2011 ;; aarch64) arch=aa64 ca=2023 ;; esac; \
+    dnf -y install sbsigntools; \
+    cd /tmp; dnf download "systemd-boot-$arch"; rpm2cpio "systemd-boot-$arch"-*.rpm | cpio -id --quiet; \
+    openssl x509 -inform DER -in fedora-systemd-boot.der -out cert.pem; \
+    sbverify --cert cert.pem "usr/lib/systemd/boot/efi/systemd-boot$arch.efi.signed"; \
+    install -Dm0644 "usr/lib/systemd/boot/efi/systemd-boot$arch.efi.signed" "/shim/usr/lib/shim/systemd-boot$arch.efi"; \
+    install -m0644 -t /shim/usr/lib/shim /usr/lib/efi/shim/*/EFI/fedora/{shim,mm}"$arch.efi"; \
+    sbverify --list "/shim/usr/lib/shim/shim$arch.efi" | grep "UEFI CA $ca"; \
+    echo "$(rpm -q --qf '%{version}-%{release}' "shim-$arch") $(rpm -qp --qf '%{version}-%{release}' "systemd-boot-$arch"-*.rpm)" \
+        > /shim/usr/lib/shim/version
 
 FROM scratch
 COPY --from=builder /target-rootfs/ /
 COPY system-files/ /
 COPY --from=builder /stowah/ /
+COPY --from=builder /shim/ /
 RUN set -euo pipefail; \
     dnf -y upgrade bootc; \
     dnf -y install --setopt=install_weak_deps=False \
-        dracut e2fsprogs efibootmgr hostname iproute jq less nftables openssh-server podman policycoreutils polkit \
+        dracut e2fsprogs efibootmgr hostname iproute jq less mokutil nftables openssh-server podman policycoreutils polkit \
         qemu-guest-agent selinux-policy-targeted skopeo systemd-boot-unsigned systemd-container systemd-networkd \
         systemd-resolved tzdata vim-minimal; \
     dnf clean all; \
@@ -35,7 +50,7 @@ RUN set -euo pipefail; \
     done; \
     semodule -i /usr/share/selinux/packages/run0.cil; \
     systemctl enable sshd systemd-networkd systemd-resolved systemd-timesyncd stowah.service stowah.timer \
-        confext-unmerge; \
+        confext-unmerge shim-update; \
     rm -rf /boot/efi /run/dnf /var/log/* /var/cache/* /var/lib/*
 
 # Installing the policy above regenerates file_contexts.homedirs for /home, while the
