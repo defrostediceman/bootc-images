@@ -6,12 +6,12 @@ RUN set -euo pipefail; \
     sed -i '\#- bootupd.yaml#d' "$m"; \
     /usr/libexec/bootc-base-imagectl build-rootfs --manifest=minimal /target-rootfs
 RUN set -euo pipefail; \
-    commit=31bc5977f028c9fba6ed97c08ef721e718c1cd15; \
+    commit=cb79239cc6f992aff3a349279835491d36abc671; \
     mkdir /tmp/s; cd /tmp/s; \
     curl -fsSL --retry 3 --remote-name-all \
         "https://raw.githubusercontent.com/defrostediceman/stowah/$commit/{stowah,systemd/stowah.service,systemd/stowah.timer}"; \
     printf '%s  %s\n' \
-        76157f8eca794d7cab1979058bb84538bb958a8ba774b98251994df65c344a24 stowah \
+        54667827908e87e8e35be6a7d1bd58c70c6936c9ebc3dc0730b1727e77d19604 stowah \
         bf657caed0066b5354910a5692616f65c19d8c4dc6bc1d35cc82f47b95689451 stowah.service \
         6b603931b9c0fa503c03f9ecc5f01766f86f62e8c730b998ad026a1e6106cc08 stowah.timer | sha256sum -c; \
     install -Dm0755 stowah /stowah/usr/bin/stowah; \
