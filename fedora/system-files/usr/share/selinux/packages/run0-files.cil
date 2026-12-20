@@ -1,0 +1,5 @@
+; run0 hands systemd the caller's open files. Without this `run0 CMD > FILE` fails with
+; "Bad message". No `open` is given, & keys in ~/.ssh & ~/.gnupg have types of their own.
+(allow init_t user_home_t (file (read write append ioctl lock)))
+(allow init_t admin_home_t (file (read write append ioctl lock)))
+(allow init_t user_tmp_t (file (read write append ioctl lock)))

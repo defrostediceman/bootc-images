@@ -32,8 +32,19 @@ check "names resolve through resolved" bash -c 'systemctl is-active systemd-reso
 check "timesyncd keeps the time" bash -c 'systemctl is-active systemd-timesyncd && ! rpm -q chrony'
 check "no NetworkManager, firewalld or sudo" bash -c '! rpm -q NetworkManager && ! rpm -q firewalld && ! rpm -q sudo'
 useradd -m -G wheel admin
-# Piped: SELinux stops run0 writing straight to a file, such as the one check uses.
-check "wheel can use run0" bash -c '[ "$(runuser -l admin -c "run0 --no-ask-password id -u" 2>&1 | cat)" = 0 ]'
+check "wheel can use run0" bash -c '[ "$(runuser -l admin -c "run0 --no-ask-password id -u")" = 0 ]'
+run0_files() {
+    local f
+    for f in /var/home/admin/f /tmp/admin-f; do
+        runuser -l admin -c "run0 id -u > $f && run0 id -u >> $f && [ \"\$(run0 cat < $f)\" = \$'0\\n0' ] && run0 ls /none 2> $f.err; grep -q none $f.err" || return 1
+    done
+    run0 id -u > /root/f && [[ $(< /root/f) == 0 ]]
+}
+check "run0 reads & writes files" run0_files
+key_is_safe() {
+    runuser -l admin -c 'mkdir -m 700 .ssh && restorecon .ssh && echo key > .ssh/id && ! run0 true > .ssh/id' && label /var/home/admin/.ssh/id ssh_home_t
+}
+check "but not ~/.ssh" key_is_safe
 check "others cannot" bash -c 'runuser -l tester -c "run0 --no-ask-password true" 2>&1 | grep -i "authentication required\|access denied"'
 check "the update timer is not skipped" bash -c 'systemctl start bootc-fetch-apply-updates.timer && systemctl is-active bootc-fetch-apply-updates.timer; rc=$?; systemctl stop bootc-fetch-apply-updates.timer; exit $rc'
 check "nor is its service" bash -c '! systemctl show -P Conditions bootc-fetch-apply-updates.service | grep ostree-booted'

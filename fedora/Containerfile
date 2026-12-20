@@ -21,6 +21,7 @@ RUN set -euo pipefail; \
     for p in bootupd grub2-common shim-x64 shim-aa64; do \
         if rpm -q --quiet "$p"; then echo "$p is back" >&2; exit 1; fi; \
     done; \
+    semodule -i /usr/share/selinux/packages/run0-files.cil; \
     systemctl enable sshd systemd-networkd systemd-resolved systemd-timesyncd; \
     rm -rf /boot/efi /run/dnf /var/log/* /var/cache/* /var/lib/*
 

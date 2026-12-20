@@ -13,8 +13,8 @@ The minimal Fedora bootc system, changed in these ways:
 - It boots with systemd-boot and a composefs root. GRUB, shim and bootupd are left out.
 - systemd does the work: networkd, resolved & timesyncd, with nftables. There is no NetworkManager, firewalld or chrony.
 - networkd runs DHCP on every wired port. Any `.network` file that sorts before `89-` replaces that for its port.
-- `run0` replaces sudo, and members of `wheel` need no password for it. SELinux stops it writing
-  straight to a file: use `run0 CMD | cat > FILE`.
+- `run0` replaces sudo, and members of `wheel` need no password for it. A small SELinux rule lets
+  `run0 CMD > FILE` work, which Fedora blocks.
 - It adds Podman, skopeo, jq, OpenSSH, the QEMU guest agent and `systemd-container`.
 - `bootc-fetch-apply-updates.timer` works on composefs, where the stock one is always skipped. It is not enabled: turned on as it is, it updates and reboots an hour after boot and every eight
   hours. Give it your own schedule first.
