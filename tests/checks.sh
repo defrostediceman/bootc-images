@@ -1,24 +1,6 @@
 #!/usr/bin/env bash
-# shellcheck disable=SC2016,SC2329 # awk programs; functions called through check
+# shellcheck disable=SC2016,SC2154,SC2329 # for inner shells; fail & check come from lib.sh
 # Run on the booted machine by boot.sh.
-fail=0
-check() {
-    local what=$1
-    shift
-    if "$@" > /tmp/out 2>&1; then echo "ok   $what"; else
-        echo "FAIL $what"
-        sed 's/^/       /' /tmp/out
-        fail=1
-    fi
-}
-settled() {
-    systemctl is-system-running --wait
-    local failed
-    failed=$(systemctl --failed --no-legend --plain)
-    echo "$failed"
-    [[ -z $failed ]]
-}
-label() { [[ $(stat -c %C "$1") == *":$2:"* ]]; }
 check "no failed units" settled
 check "SELinux enforces" test "$(getenforce)" = Enforcing
 check "root is composefs, from an image bootc knows" bash -c 'bootc status --format=json | jq -e .status.booted.composefs'
@@ -41,6 +23,7 @@ run0_files() {
     run0 id -u > /root/f && [[ $(< /root/f) == 0 ]]
 }
 check "run0 reads & writes files" run0_files
+check "run0 runs bootc" bash -c 'runuser -l admin -c "run0 bootc status" | grep -q BootcHost'
 key_is_safe() {
     runuser -l admin -c 'mkdir -m 700 .ssh && restorecon .ssh && echo key > .ssh/id && ! run0 true > .ssh/id' && label /var/home/admin/.ssh/id ssh_home_t
 }
@@ -50,4 +33,13 @@ check "the update timer is not skipped" bash -c 'systemctl start bootc-fetch-app
 check "nor is its service" bash -c '! systemctl show -P Conditions bootc-fetch-apply-updates.service | grep ostree-booted'
 check "SSH takes no passwords" bash -c 'sshd -T | grep -iqx "passwordauthentication no"'
 check "one port online is enough" bash -c 'systemctl show -P ExecStart systemd-networkd-wait-online | grep -q -- --any && systemctl start systemd-networkd-wait-online'
+# For confext.sh, after a reboot
+c=/var/lib/confexts/probe/etc
+mkdir -p $c/{extension-release.d,sysusers.d,systemd/system/multi-user.target.wants}
+echo ID=_any > $c/extension-release.d/extension-release.probe
+echo probe-host > $c/hostname
+echo 'u probe - "Probe"' > $c/sysusers.d/probe.conf
+printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/id probe\n' > $c/systemd/system/probe.service
+ln -s ../probe.service $c/systemd/system/multi-user.target.wants/
+chcon -R -t etc_t $c && chcon -R -t systemd_unit_file_t $c/systemd/system
 exit "$fail"

@@ -54,7 +54,17 @@ run true || {
     echo "boot: no SSH after two minutes" >&2
     exit 1
 }
-run bash -s < "$(dirname "$0")/checks.sh" || {
-    run journalctl -b -p warning --no-pager | tail -n 40
-    exit 1
+checks() {
+    cat "$(dirname "$0")/lib.sh" "$(dirname "$0")/$1" | run bash -s || {
+        run journalctl -b -p warning --no-pager | tail -n 40
+        exit 1
+    }
 }
+checks checks.sh
+before=$(run cat /proc/sys/kernel/random/boot_id)
+run systemctl reboot || true
+for ((i = 0; i < 60; i++)); do
+    now=$(run cat /proc/sys/kernel/random/boot_id 2> /dev/null) && [[ $now != "$before" ]] && break
+    sleep 2
+done
+checks confext.sh
