@@ -2,6 +2,7 @@
 # The second boot, with Secure Boot on & confext.sh's probe in place.
 check "boots with Secure Boot on" bash -c 'bootctl status 2> /dev/null | grep -F "Secure Boot: enabled (user)"'
 check "through shim" bash -c '[[ $(mokutil --list-enrolled) == *fedora-signer-20250530* ]]'
+check "shim-enrol knows it is approved" bash -c 'shim-enrol | grep -F "Already approved"'
 check "the kernel is locked down" grep -F '[integrity]' /sys/kernel/security/lockdown
 check "units settle" settled
 repair() {
