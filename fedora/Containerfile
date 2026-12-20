@@ -5,16 +5,22 @@ RUN set -euo pipefail; \
     [ "$(grep -c -- '- bootupd.yaml' "$m")" = 1 ]; \
     sed -i '\#- bootupd.yaml#d' "$m"; \
     /usr/libexec/bootc-base-imagectl build-rootfs --manifest=minimal /target-rootfs
+RUN set -euo pipefail; \
+    commit=31bc5977f028c9fba6ed97c08ef721e718c1cd15; \
+    mkdir /tmp/s; cd /tmp/s; \
+    curl -fsSL --retry 3 --remote-name-all \
+        "https://raw.githubusercontent.com/defrostediceman/stowah/$commit/{stowah,systemd/stowah.service,systemd/stowah.timer}"; \
+    printf '%s  %s\n' \
+        76157f8eca794d7cab1979058bb84538bb958a8ba774b98251994df65c344a24 stowah \
+        bf657caed0066b5354910a5692616f65c19d8c4dc6bc1d35cc82f47b95689451 stowah.service \
+        6b603931b9c0fa503c03f9ecc5f01766f86f62e8c730b998ad026a1e6106cc08 stowah.timer | sha256sum -c; \
+    install -Dm0755 stowah /stowah/usr/bin/stowah; \
+    install -Dm0644 -t /stowah/usr/lib/systemd/system stowah.service stowah.timer
 
 FROM scratch
 COPY --from=builder /target-rootfs/ /
 COPY system-files/ /
-ADD --chmod=0755 --checksum=sha256:76157f8eca794d7cab1979058bb84538bb958a8ba774b98251994df65c344a24 \
-    https://raw.githubusercontent.com/defrostediceman/stowah/31bc5977f028c9fba6ed97c08ef721e718c1cd15/stowah /usr/bin/stowah
-ADD --chmod=0644 --checksum=sha256:bf657caed0066b5354910a5692616f65c19d8c4dc6bc1d35cc82f47b95689451 \
-    https://raw.githubusercontent.com/defrostediceman/stowah/31bc5977f028c9fba6ed97c08ef721e718c1cd15/systemd/stowah.service /usr/lib/systemd/system/
-ADD --chmod=0644 --checksum=sha256:6b603931b9c0fa503c03f9ecc5f01766f86f62e8c730b998ad026a1e6106cc08 \
-    https://raw.githubusercontent.com/defrostediceman/stowah/31bc5977f028c9fba6ed97c08ef721e718c1cd15/systemd/stowah.timer /usr/lib/systemd/system/
+COPY --from=builder /stowah/ /
 RUN set -euo pipefail; \
     dnf -y upgrade bootc; \
     dnf -y install --setopt=install_weak_deps=False \
