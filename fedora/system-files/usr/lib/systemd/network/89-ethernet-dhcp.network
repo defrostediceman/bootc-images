@@ -1,0 +1,7 @@
+# DHCP on every wired port that no earlier file claims.
+[Match]
+Type=ether
+Kind=!*
+
+[Network]
+DHCP=yes

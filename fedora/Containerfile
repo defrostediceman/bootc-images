@@ -1,0 +1,40 @@
+# The minimal Fedora bootc root filesystem, without bootupd: it boots with systemd-boot.
+FROM quay.io/fedora/fedora-bootc:45 AS builder
+RUN set -euo pipefail; \
+    m=/usr/share/doc/bootc-base-imagectl/manifests/minimal/manifest.yaml; \
+    [ "$(grep -c -- '- bootupd.yaml' "$m")" = 1 ]; \
+    sed -i '\#- bootupd.yaml#d' "$m"; \
+    /usr/libexec/bootc-base-imagectl build-rootfs --manifest=minimal /target-rootfs
+
+FROM scratch
+COPY --from=builder /target-rootfs/ /
+COPY system-files/ /
+RUN set -euo pipefail; \
+    dnf -y upgrade bootc; \
+    dnf -y install --setopt=install_weak_deps=False \
+        chrony dracut e2fsprogs efibootmgr jq openssh-server podman policycoreutils polkit \
+        qemu-guest-agent selinux-policy-targeted skopeo systemd-boot-unsigned systemd-container \
+        systemd-networkd; \
+    dnf clean all; \
+    kver=$(ls /usr/lib/modules); \
+    dracut --force --no-hostonly --kver "$kver" "/usr/lib/modules/$kver/initramfs.img"; \
+    for p in bootupd grub2-common shim-x64 shim-aa64; do \
+        if rpm -q --quiet "$p"; then echo "$p is back" >&2; exit 1; fi; \
+    done; \
+    systemctl enable chronyd podman.socket sshd systemd-networkd; \
+    rm -rf /boot/efi /run/dnf /var/log/* /var/cache/* /var/lib/*
+
+# Installing the policy above regenerates file_contexts.homedirs for /home, while the
+# root filesystem ships an alias the other way round. Nothing would then label /var/home,
+# and console & Cockpit logins fail. Put the stock alias back.
+RUN set -euo pipefail; \
+    f=/etc/selinux/targeted/contexts/files/file_contexts.subs_dist; \
+    sed -i -E '\#^/home[[:space:]]+/var/home[[:space:]]*$#d; \#^\#?[[:space:]]*/var/home[[:space:]]+/home[[:space:]]*$#d' "$f"; \
+    echo '/var/home /home' >> "$f"; \
+    matchpathcon /var/home/a | grep -q ':user_home_dir_t:'; \
+    matchpathcon /var/home/a/.ssh/authorized_keys | grep -q ':ssh_home_t:'
+
+RUN bootc container lint --fatal-warnings
+LABEL containers.bootc=1
+STOPSIGNAL SIGRTMIN+3
+CMD ["/sbin/init"]
