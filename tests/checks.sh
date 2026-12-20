@@ -33,13 +33,17 @@ check "the update timer is not skipped" bash -c 'systemctl start bootc-fetch-app
 check "nor is its service" bash -c '! systemctl show -P Conditions bootc-fetch-apply-updates.service | grep ostree-booted'
 check "SSH takes no passwords" bash -c 'sshd -T | grep -iqx "passwordauthentication no"'
 check "one port online is enough" bash -c 'systemctl show -P ExecStart systemd-networkd-wait-online | grep -q -- --any && systemctl start systemd-networkd-wait-online'
-# For confext.sh, after a reboot
-c=/var/lib/confexts/probe/etc
-mkdir -p $c/{extension-release.d,sysusers.d,systemd/system/multi-user.target.wants}
-echo ID=_any > $c/extension-release.d/extension-release.probe
-echo probe-host > $c/hostname
-echo 'u probe - "Probe"' > $c/sysusers.d/probe.conf
-printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/id probe\n' > $c/systemd/system/probe.service
-ln -s ../probe.service $c/systemd/system/multi-user.target.wants/
-chcon -R -t etc_t $c && chcon -R -t systemd_unit_file_t $c/systemd/system
+check "the merge in the initramfs needs the labelled folder" bash -c 'grep -q ConditionPathIsDirectory /usr/lib/systemd/system/systemd-confext-sysroot.service.d/10-bootc.conf && lsinitrd "/usr/lib/modules/$(uname -r)/initramfs.img" | grep -q systemd-confext-sysroot.service.d/10-bootc.conf'
+
+# For confext.sh, after a reboot. A disk image behind a link, as stowah does it.
+tree=$(mktemp -d /var/tmp/probe.XXXX) c=$tree/etc
+mkdir -p "$c"/{extension-release.d,sysusers.d,systemd/system/multi-user.target.wants}
+echo ID=_any > "$c"/extension-release.d/extension-release.probe
+echo probe-host > "$c"/hostname
+echo 'u probe - "Probe"' > "$c"/sysusers.d/probe.conf
+printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/id probe\n' > "$c"/systemd/system/probe.service
+ln -s ../probe.service "$c"/systemd/system/multi-user.target.wants/
+chcon -R -t etc_t "$tree" && chcon -R -t systemd_unit_file_t "$c"/systemd/system
+mke2fs -q -t ext4 -d "$tree" /var/tmp/probe.raw 8M
+mkdir -p /var/lib/confexts && ln -s /var/tmp/probe.raw /var/lib/confexts/
 exit "$fail"

@@ -1,0 +1,18 @@
+# At shutdown bootc copies /etc into a staged OS update. Confexts must be unmerged by then, or their files
+# become part of /etc for good. Stopping systemd-confext.service does that, but it is not running if the
+# first confext came after the boot. Units stop in the opposite order: this one before bootc's.
+[Unit]
+Description=Unmerge confexts before an OS update copies /etc
+DefaultDependencies=no
+After=local-fs.target bootc-finalize-staged.service systemd-confext.service
+Before=sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=/usr/bin/systemd-confext unmerge
+
+[Install]
+WantedBy=sysinit.target

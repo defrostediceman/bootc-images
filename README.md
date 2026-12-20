@@ -18,7 +18,8 @@ The minimal Fedora bootc system, changed in these ways:
 - **Extensions:** confexts & sysexts in `/var/lib/confexts` & `/var/lib/extensions` are merged in the initramfs, so the units,
   users and hostname in a confext count from the start of the boot. `/etc` stays writable, and changes are kept in
   `/var/lib/extensions.mutable/etc`. [stowah](https://github.com/defrostediceman/stowah) fetches them, and does nothing
-  until there is an `/etc/stowah.toml`.
+  until there is an `/etc/stowah.toml`. If a merge fails, the machine boots with its plain `/etc`, so keep a way in that
+  does not depend on a confext.
 - It adds Podman, skopeo, jq, OpenSSH, the QEMU guest agent and `systemd-container`.
 - `bootc-fetch-apply-updates.timer` works on composefs, where the stock one is always skipped. It is not enabled: turned on as it is, it updates and reboots an hour after boot and every eight
   hours. Give it your own schedule first.

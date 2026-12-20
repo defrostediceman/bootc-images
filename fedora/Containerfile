@@ -28,7 +28,8 @@ RUN set -euo pipefail; \
         if rpm -q --quiet "$p"; then echo "$p is back" >&2; exit 1; fi; \
     done; \
     semodule -i /usr/share/selinux/packages/run0.cil; \
-    systemctl enable sshd systemd-networkd systemd-resolved systemd-timesyncd stowah.service stowah.timer; \
+    systemctl enable sshd systemd-networkd systemd-resolved systemd-timesyncd stowah.service stowah.timer \
+        confext-unmerge; \
     rm -rf /boot/efi /run/dnf /var/log/* /var/cache/* /var/lib/*
 
 # Installing the policy above regenerates file_contexts.homedirs for /home, while the
