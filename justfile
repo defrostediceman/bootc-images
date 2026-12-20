@@ -19,7 +19,7 @@ test:
     tests/boot.sh localhost/fedora-bootc:{{ version }}
 
 lint:
-    {{ podman }} run --rm --security-opt label=disable -v "$PWD:/src:ro" -w /src docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d tests/*.sh
+    {{ podman }} run --rm --security-opt label=disable -v "$PWD:/src:ro" -w /src docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d tests/*.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol
 
 # Push this architecture's build as VERSION-COMMIT-ARCH
 push commit arch:

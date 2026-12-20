@@ -23,6 +23,13 @@ sudo podman run --rm "$image" bash -c '
     exit 1
 }
 
+tools=localhost/bootc-images-test
+sudo podman build -q -t "$tools" - > /dev/null << 'EOT'
+FROM quay.io/fedora/fedora:45
+RUN dnf -y install --setopt=install_weak_deps=False python3-virt-firmware qemu-img
+EOT
+# shellcheck disable=SC2024 # $work is ours to write
+sudo podman run --rm "$image" cat /usr/share/secure-boot/fedora-systemd-boot.der > "$work/fedora.der"
 ssh-keygen -q -t ed25519 -N '' -f "$work/key"
 truncate -s 10G "$work/disk.raw"
 sudo podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
@@ -31,26 +38,33 @@ sudo podman run --rm --privileged --pid=host --security-opt label=type:unconfine
     --root-ssh-authorized-keys /work/key.pub --karg console=ttyS0,115200n8 --via-loopback /work/disk.raw
 sudo chown "$(id -u)" "$work/disk.raw"
 
-for dir in /usr/share/edk2/ovmf /usr/share/OVMF; do
-    for s in "" _4M; do [[ ! -e $dir/OVMF_CODE$s.fd ]] || fw=("$dir/OVMF_CODE$s.fd" "$dir/OVMF_VARS$s.fd"); done
-done
-cp "${fw[1]}" "$work/vars.fd"
-qemu-system-x86_64 -machine q35,accel=kvm -cpu host -smp 2 -m 2048 -display none -serial "file:$work/console" \
-    -drive if=pflash,format=raw,readonly=on,file="${fw[0]}" -drive if=pflash,format=raw,file="$work/vars.fd" \
-    -drive if=virtio,format=raw,file="$work/disk.raw" -device virtio-rng-pci \
-    -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22" &
-vm=$!
+# Firmware that can do Secure Boot, & its settings with Microsoft's keys in them: Fedora's files or Ubuntu's.
+code=/usr/share/edk2/ovmf/OVMF_CODE_4M.secboot.qcow2 vars=/usr/share/edk2/ovmf/OVMF_VARS_4M.secboot.qcow2 format=qcow2
+[[ -e $code ]] || code=/usr/share/OVMF/OVMF_CODE_4M.ms.fd vars=/usr/share/OVMF/OVMF_VARS_4M.ms.fd format=raw
+start() { # start SECURE_BOOT
+    # Fedora's certificate is added to the settings here. On a machine, someone approves it on the screen.
+    sudo podman run --rm --security-opt label=disable -v "$(dirname "$vars"):/fw:ro" -v "$work:/work" "$tools" \
+        virt-fw-vars -i "/fw/${vars##*/}" -o /work/vars --set-"$([[ $1 = on ]] && echo true || echo false)" SecureBootEnable \
+        --add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 /work/fedora.der > /dev/null
+    sudo chown "$(id -u)" "$work/vars"
+    qemu-system-x86_64 -machine q35,accel=kvm,smm=on -global driver=cfi.pflash01,property=secure,value=on \
+        -cpu host -smp 2 -m 2048 -display none -serial "file:$work/console" \
+        -drive "if=pflash,format=$format,readonly=on,file=$code" -drive "if=pflash,format=$format,file=$work/vars" \
+        -drive if=virtio,format=raw,file="$work/disk.raw" -device virtio-rng-pci \
+        -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22" &
+    vm=$!
+}
 
 run() {
     ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
         -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
         -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
 }
-for ((i = 0; i < 60; i++)); do
-    run true 2> /dev/null && break
-    kill -0 "$vm" && sleep 2
-done
-run true || {
+up() {
+    for ((i = 0; i < 60; i++)); do
+        run true 2> /dev/null && return
+        kill -0 "$vm" && sleep 2
+    done
     tail -n 60 "$work/console"
     echo "boot: no SSH after two minutes" >&2
     exit 1
@@ -73,8 +87,14 @@ reboot() {
     echo "boot: no SSH two minutes after a reboot" >&2
     exit 1
 }
+start off
+up
 checks checks.sh
-reboot
+run systemctl poweroff || true
+wait "$vm"
+start on
+up
+checks secure-boot.sh
 checks confext.sh
 run 'head -c 1M /dev/urandom > /var/lib/confexts/broken.raw'
 reboot

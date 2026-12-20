@@ -5,6 +5,15 @@ check "no failed units" settled
 check "SELinux enforces" test "$(getenforce)" = Enforcing
 check "root is composefs, from an image bootc knows" bash -c 'bootc status --format=json | jq -e .status.booted.composefs'
 check "systemd-boot started it" bash -c 'bootctl status | grep -q "systemd-boot"'
+enrol() {
+    local h
+    h=$(mktemp)
+    mokutil --generate-hash=test1234 > "$h"
+    ! shim-enrol --help || return 1
+    shim-enrol --hash-file "$h" && [[ $(mokutil --list-new) == *fedora-signer-20250530* ]] || return 1
+    shim-enrol | grep "Already waiting" && mokutil --revoke-import
+}
+check "shim-enrol asks for approval at the next start" enrol
 check "/usr is read-only" bash -c '! touch /usr/x'
 check "/etc & /var are writable" touch /etc/x /var/x
 useradd -m tester && install -d -o tester -m 700 /var/home/tester/.ssh && restorecon -R /var/home/tester

@@ -4,7 +4,7 @@ fail=0
 check() {
     local what=$1
     shift
-    if "$@" > /tmp/out 2>&1; then echo "ok   $what"; else
+    if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
         echo "FAIL $what"
         sed 's/^/       /' /tmp/out
         fail=1

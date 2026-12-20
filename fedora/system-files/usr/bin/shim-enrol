@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# Ask shim to trust the certificate that Fedora signs systemd-boot with. Arguments go to mokutil --import.
+set -euo pipefail
+cert=/usr/share/secure-boot/fedora-systemd-boot.der
+die() {
+    echo "shim-enrol: $*" >&2
+    exit 1
+}
+[[ $EUID = 0 ]] || die "run it as root: run0 shim-enrol"
+[[ -d /sys/firmware/efi ]] || die "this machine did not start with UEFI"
+is() { [[ $(mokutil --test-key "$cert" || true) == *"$1"* ]]; }
+firmware() {
+    # Microsoft signed the arm64 shim with its 2023 certificate only.
+    if [[ $(uname -m) = aarch64 && $(mokutil --db || true) != *"UEFI CA 2023"* ]]; then
+        echo "Leave Secure Boot off: this firmware lacks Microsoft's UEFI CA 2023, so it would not start."
+    else
+        echo "$1"
+    fi
+}
+/usr/libexec/shim-update
+if is "already enrolled"; then
+    firmware "Already approved. Secure Boot can be on."
+    exit
+fi
+if is "already in the enrollment request"; then
+    echo "Already waiting for the next start. Forgot the password? Run mokutil --revoke-import, then this again."
+    exit
+fi
+echo "Choose a password. You need it once, at the next start."
+mokutil --import "$cert" "$@"
+# mokutil also succeeds when it did nothing.
+is "already in the enrollment request" || die "nothing was requested"
+cat << 'EOT'
+
+Restart, & on the machine's screen:
+  1. press a key within 10 seconds (if you miss it, run shim-enrol again)
+  2. choose Enroll MOK, Continue, Yes
+  3. type the password, then choose Reboot
+EOT
+firmware "Then turn Secure Boot on in the firmware."
