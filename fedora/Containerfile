@@ -1,5 +1,5 @@
 # The minimal Fedora bootc root filesystem, without bootupd: it boots with systemd-boot.
-FROM quay.io/fedora/fedora-bootc:45 AS builder
+FROM quay.io/fedora/fedora-bootc:45@sha256:123ba25fbe86f4936a5a4d62766aaaabf24588275c98f2ba45070da790206786 AS builder
 RUN set -euo pipefail; \
     m=/usr/share/doc/bootc-base-imagectl/manifests/minimal/manifest.yaml; \
     [ "$(grep -c -- '- bootupd.yaml' "$m")" = 1 ]; \
@@ -12,16 +12,16 @@ COPY system-files/ /
 RUN set -euo pipefail; \
     dnf -y upgrade bootc; \
     dnf -y install --setopt=install_weak_deps=False \
-        chrony dracut e2fsprogs efibootmgr jq openssh-server podman policycoreutils polkit \
-        qemu-guest-agent selinux-policy-targeted skopeo systemd-boot-unsigned systemd-container \
-        systemd-networkd; \
+        dracut e2fsprogs efibootmgr hostname iproute jq less nftables openssh-server podman policycoreutils polkit \
+        qemu-guest-agent selinux-policy-targeted skopeo systemd-boot-unsigned systemd-container systemd-networkd \
+        systemd-resolved tzdata vim-minimal; \
     dnf clean all; \
     kver=$(ls /usr/lib/modules); \
     dracut --force --no-hostonly --kver "$kver" "/usr/lib/modules/$kver/initramfs.img"; \
     for p in bootupd grub2-common shim-x64 shim-aa64; do \
         if rpm -q --quiet "$p"; then echo "$p is back" >&2; exit 1; fi; \
     done; \
-    systemctl enable chronyd sshd systemd-networkd; \
+    systemctl enable sshd systemd-networkd systemd-resolved systemd-timesyncd; \
     rm -rf /boot/efi /run/dnf /var/log/* /var/cache/* /var/lib/*
 
 # Installing the policy above regenerates file_contexts.homedirs for /home, while the

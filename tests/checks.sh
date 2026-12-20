@@ -28,6 +28,13 @@ check "/etc & /var are writable" touch /etc/x /var/x
 useradd -m tester && install -d -o tester -m 700 /var/home/tester/.ssh && restorecon -R /var/home/tester
 check "home is labelled" label /var/home/tester user_home_dir_t
 check ".ssh is labelled" label /var/home/tester/.ssh ssh_home_t
+check "names resolve through resolved" bash -c 'systemctl is-active systemd-resolved && resolvectl query localhost'
+check "timesyncd keeps the time" bash -c 'systemctl is-active systemd-timesyncd && ! rpm -q chrony'
+check "no NetworkManager, firewalld or sudo" bash -c '! rpm -q NetworkManager && ! rpm -q firewalld && ! rpm -q sudo'
+useradd -m -G wheel admin
+# Piped: SELinux stops run0 writing straight to a file, such as the one check uses.
+check "wheel can use run0" bash -c '[ "$(runuser -l admin -c "run0 --no-ask-password id -u" 2>&1 | cat)" = 0 ]'
+check "others cannot" bash -c 'runuser -l tester -c "run0 --no-ask-password true" 2>&1 | grep -i "authentication required\|access denied"'
 check "the update timer is not skipped" bash -c 'systemctl start bootc-fetch-apply-updates.timer && systemctl is-active bootc-fetch-apply-updates.timer; rc=$?; systemctl stop bootc-fetch-apply-updates.timer; exit $rc'
 check "nor is its service" bash -c '! systemctl show -P Conditions bootc-fetch-apply-updates.service | grep ostree-booted'
 check "SSH takes no passwords" bash -c 'sshd -T | grep -iqx "passwordauthentication no"'
