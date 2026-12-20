@@ -52,8 +52,12 @@ not know the certificate that systemd-boot is signed with, so each machine has t
 1. Install with Secure Boot off, and boot. `shim-update.service` then puts shim in front of systemd-boot, which
    [bootc does not do yet](https://github.com/bootc-dev/bootc/pull/2512), and keeps both current from then on.
 2. Run `run0 shim-enrol`, choose a one-time password and reboot.
-3. On the machine's screen, press a key within 10 seconds, then choose *Enroll MOK*, *Continue*, *Yes*, and type that password.
+3. On the machine's screen, press a key within 10 seconds, then choose *Enroll MOK*, *Continue*, *Yes*, and type that password
+   ([Fedora's guide](https://docs.fedoraproject.org/en-US/quick-docs/mok-enrollment/)).
 4. Turn Secure Boot on in the firmware.
+
+Run `shim-enrol` again if you missed the 10 seconds, or to see whether the machine is approved. If you forgot the password, first run
+`run0 mokutil --revoke-import`, which drops every waiting approval.
 
 On arm64, shim is signed only by Microsoft's 2023 certificate, so check that `mokutil --db` lists `UEFI CA 2023` before step 4. The tests
 boot amd64 only.
