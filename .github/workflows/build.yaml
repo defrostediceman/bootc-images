@@ -27,6 +27,8 @@ jobs:
           - {arch: amd64, runner: ubuntu-24.04}
           - {arch: arm64, runner: ubuntu-24.04-arm}
     runs-on: ${{ matrix.runner }}
+    # Holds the signing key & only works on main, so a pull request never sees it.
+    environment: ${{ github.ref == 'refs/heads/main' && 'publish' || '' }}
     timeout-minutes: 45
     permissions:
       contents: read
@@ -55,6 +57,7 @@ jobs:
     needs: [lint, build]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    environment: publish
     timeout-minutes: 20
     permissions:
       contents: read
