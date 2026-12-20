@@ -1,7 +1,5 @@
-; run0 hands systemd the caller's open files. Without this `run0 CMD > FILE` fails with
+; Until https://github.com/fedora-selinux/selinux-policy/issues/3572 is fixed: run0 hands systemd the caller's open files. Without this `run0 CMD > FILE` fails with
 ; "Bad message". No `open` is given, & keys in ~/.ssh & ~/.gnupg have types of their own.
 (allow init_t user_home_t (file (read write append ioctl lock)))
 (allow init_t admin_home_t (file (read write append ioctl lock)))
 (allow init_t user_tmp_t (file (read write append ioctl lock)))
-; `run0 bootc ...`: the same command already works from a root shell.
-(allow unconfined_t install_exec_t (file (entrypoint)))

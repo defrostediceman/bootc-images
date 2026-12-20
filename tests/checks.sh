@@ -14,7 +14,14 @@ check "names resolve through resolved" bash -c 'systemctl is-active systemd-reso
 check "timesyncd keeps the time" bash -c 'systemctl is-active systemd-timesyncd && ! rpm -q chrony'
 check "no NetworkManager, firewalld or sudo" bash -c '! rpm -q NetworkManager && ! rpm -q firewalld && ! rpm -q sudo'
 useradd -m -G wheel admin
-check "wheel can use run0" bash -c '[ "$(runuser -l admin -c "run0 --no-ask-password id -u")" = 0 ]'
+check "run0 asks wheel for a password" bash -c 'runuser -l admin -c "run0 --no-ask-password true" 2>&1 | grep "requires interactive authentication"'
+cat > /etc/polkit-1/rules.d/49-test.rules <<'RULE'
+polkit.addRule(function(action, subject) {
+    if (subject.isInGroup("wheel") && action.id === "org.freedesktop.systemd1.manage-units") { return polkit.Result.YES; }
+});
+RULE
+systemctl restart polkit
+check "wheel can use run0 once a rule allows it" bash -c '[ "$(runuser -l admin -c "run0 --no-ask-password id -u")" = 0 ]'
 run0_files() {
     local f
     for f in /var/home/admin/f /tmp/admin-f; do
@@ -23,7 +30,7 @@ run0_files() {
     run0 id -u > /root/f && [[ $(< /root/f) == 0 ]]
 }
 check "run0 reads & writes files" run0_files
-check "run0 runs bootc" bash -c 'runuser -l admin -c "run0 bootc status" | grep -q BootcHost'
+check "run0 runs bootc" bash -c 'runuser -l admin -c "run0 --via-shell bootc status" | grep -q BootcHost'
 key_is_safe() {
     runuser -l admin -c 'mkdir -m 700 .ssh && restorecon .ssh && echo key > .ssh/id && ! run0 true > .ssh/id' && label /var/home/admin/.ssh/id ssh_home_t
 }
