@@ -21,7 +21,7 @@ RUN set -euo pipefail; \
     for p in bootupd grub2-common shim-x64 shim-aa64; do \
         if rpm -q --quiet "$p"; then echo "$p is back" >&2; exit 1; fi; \
     done; \
-    systemctl enable chronyd podman.socket sshd systemd-networkd; \
+    systemctl enable chronyd sshd systemd-networkd; \
     rm -rf /boot/efi /run/dnf /var/log/* /var/cache/* /var/lib/*
 
 # Installing the policy above regenerates file_contexts.homedirs for /home, while the

@@ -13,7 +13,9 @@ The minimal Fedora bootc system, changed in these ways:
 - It boots with systemd-boot and a composefs root. GRUB, shim and bootupd are left out.
 - It adds Podman, skopeo, jq, OpenSSH, chrony, the QEMU guest agent and `systemd-container`.
 - systemd-networkd runs DHCP on every wired port. Any `.network` file that sorts before `89-` replaces that for its port.
-- `bootc-fetch-apply-updates.timer` works on composefs, where the stock one is always skipped. It is not enabled.
+- `bootc-fetch-apply-updates.timer` works on composefs, where the stock one is always skipped. It is not enabled: turned on as it is, it updates and reboots an hour after boot and every eight
+  hours. Give it your own schedule first.
+- SSH takes keys only.
 - Home directories under `/var/home` get the right SELinux labels.
 
 It has no users, passwords, SSH keys or registry logins. Add your own:
@@ -31,6 +33,25 @@ bootc install to-disk --composefs-backend --generic-image /dev/DISK
 ```
 
 It is not signed for Secure Boot.
+
+## Signatures
+
+Images are signed with [cosign.pub](cosign.pub). To accept only signed ones, put this in `/etc/containers/policy.json`, under
+`transports`, `docker`:
+
+```json
+"ghcr.io/defrostediceman/fedora-bootc": [
+  {"type": "sigstoreSigned", "keyPath": "/usr/share/pki/cosign.pub", "signedIdentity": {"type": "matchRepository"}}
+]
+```
+
+and this in `/etc/containers/registries.d/fedora-bootc.yaml`:
+
+```yaml
+docker:
+  ghcr.io/defrostediceman/fedora-bootc:
+    use-sigstore-attachments: true
+```
 
 ## Development
 

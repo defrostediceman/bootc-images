@@ -21,22 +21,24 @@ test:
 lint:
     {{ podman }} run --rm --security-opt label=disable -v "$PWD:/src:ro" -w /src docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d tests/*.sh
 
-# Push this architecture's build as VERSION-ARCH & print its digest
-push arch:
-    {{ podman }} push --digestfile /dev/stderr localhost/fedora-bootc:{{ version }} {{ image }}:{{ version }}-{{ arch }} 2>&1 >/dev/null | grep -o 'sha256:[0-9a-f]*$' | tail -1
+# Push this architecture's build as VERSION-COMMIT-ARCH
+push commit arch:
+    {{ podman }} push localhost/fedora-bootc:{{ version }} {{ image }}:{{ version }}-{{ commit }}-{{ arch }}
 
-# Sign KEY's way: join the architectures as VERSION-staged, sign it, then move VERSION to it
-publish key:
+# Join a commit's architectures, sign them with KEY & then move VERSION to them
+publish commit key:
     #!/usr/bin/env bash
     set -euo pipefail
-    list=localhost/fedora-bootc-list
+    list=localhost/fedora-bootc-list staged=docker://{{ image }}:{{ version }}-staged
     podman manifest rm "$list" 2>/dev/null || true
     podman manifest create "$list"
-    for arch in amd64 arm64; do podman manifest add "$list" "docker://{{ image }}:{{ version }}-$arch"; done
-    podman manifest push --all "$list" "docker://{{ image }}:{{ version }}-staged"
+    for arch in amd64 arm64; do podman manifest add "$list" "docker://{{ image }}:{{ version }}-{{ commit }}-$arch"; done
+    podman manifest push --all "$list" "$staged"
     conf=$(mktemp -d)
     trap 'rm -rf "$conf"' EXIT
     printf 'docker:\n  {{ image }}:\n    use-sigstore-attachments: true\n' > "$conf/r.yaml"
     : > "$conf/pass"
+    # Signed as VERSION while still -staged, so VERSION never points at anything unsigned.
     skopeo --registries.d "$conf" copy --all --sign-by-sigstore-private-key "{{ key }}" --sign-passphrase-file "$conf/pass" \
-        "docker://{{ image }}:{{ version }}-staged" "docker://{{ image }}:{{ version }}"
+        --sign-identity "{{ image }}:{{ version }}" "$staged" "$staged"
+    skopeo copy --all "$staged" "docker://{{ image }}:{{ version }}"

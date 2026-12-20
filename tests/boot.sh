@@ -13,8 +13,10 @@ trap cleanup EXIT
 # shellcheck disable=SC2016,SC2024 # awk's variables; $work is ours to write
 # The image is public: nobody's account, key or login may be in it.
 sudo podman run --rm "$image" bash -c '
-    awk -F: "\$3 >= 1000 && \$3 < 60000" /etc/passwd
-    find /etc/ssh /usr/lib/ostree /etc/ostree /root -name "ssh_host_*" -o -name auth.json -o -name authorized_keys 2> /dev/null' > "$work/personal"
+    awk -F: "\$3 >= 1000 && \$3 < 60000" /etc/passwd /usr/lib/passwd
+    grep -rshE "^u.? +[^ ]+ +[1-9][0-9]{3}([ :]|$)" /usr/lib/sysusers.d /etc/sysusers.d
+    find /etc/ssh /usr/lib/ostree /etc/ostree /root/ -name "ssh_host_*" -o -name auth.json -o -name authorized_keys 2> /dev/null
+    true' > "$work/personal"
 [[ ! -s $work/personal ]] || {
     cat "$work/personal" >&2
     echo "boot: the image holds an account, key or login" >&2

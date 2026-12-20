@@ -29,5 +29,7 @@ useradd -m tester && install -d -o tester -m 700 /var/home/tester/.ssh && restor
 check "home is labelled" label /var/home/tester user_home_dir_t
 check ".ssh is labelled" label /var/home/tester/.ssh ssh_home_t
 check "the update timer is not skipped" bash -c 'systemctl start bootc-fetch-apply-updates.timer && systemctl is-active bootc-fetch-apply-updates.timer; rc=$?; systemctl stop bootc-fetch-apply-updates.timer; exit $rc'
-check "extensions can be inspected" systemd-dissect --version
+check "nor is its service" bash -c '! systemctl show -P Conditions bootc-fetch-apply-updates.service | grep ostree-booted'
+check "SSH takes no passwords" bash -c 'sshd -T | grep -iqx "passwordauthentication no"'
+check "one port online is enough" bash -c 'systemctl show -P ExecStart systemd-networkd-wait-online | grep -q -- --any && systemctl start systemd-networkd-wait-online'
 exit "$fail"
