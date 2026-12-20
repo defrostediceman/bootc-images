@@ -13,8 +13,11 @@ The minimal Fedora bootc system, changed in these ways:
 - It boots with systemd-boot and a composefs root. GRUB, shim and bootupd are left out.
 - systemd does the work: networkd, resolved & timesyncd, with nftables. There is no NetworkManager, firewalld or chrony.
 - networkd runs DHCP on every wired port. Any `.network` file that sorts before `89-` replaces that for its port.
-- `run0` replaces sudo, and members of `wheel` need no password for it. A small SELinux rule lets
-  `run0 CMD > FILE` work, which Fedora blocks.
+- `run0` replaces sudo, and asks members of `wheel` for their password. To drop that for accounts with only an SSH key, add a
+  polkit rule, knowing that any program they run can then become root. A small SELinux rule lets `run0 CMD > FILE` work, which
+  [Fedora blocks](https://github.com/fedora-selinux/selinux-policy/issues/3572).
+- For `bootc`, use `run0 --via-shell bootc upgrade`: SELinux [stops](https://github.com/fedora-selinux/selinux-policy/issues/2564)
+  `run0` from starting it directly.
 - **Extensions:** confexts & sysexts in `/var/lib/confexts` & `/var/lib/extensions` are merged in the initramfs, so the units,
   users and hostname in a confext count from the start of the boot. `/etc` stays writable, and changes are kept in
   `/var/lib/extensions.mutable/etc`. [stowah](https://github.com/defrostediceman/stowah) fetches them, and does nothing
@@ -68,4 +71,4 @@ sudo, KVM, QEMU and OVMF. Pull requests build both architectures and boot the am
 
 ## License
 
-GPL-3.0, for the files in this repository. The packages in the images have their own licenses.
+Apache-2.0, for the files in this repository. The packages in the images have their own licenses.
