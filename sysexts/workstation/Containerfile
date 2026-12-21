@@ -35,10 +35,14 @@ for p in ghostty:ghostty firefox-beta:mozilla; do
 done
 EOF
 
-# What the added packages own under /usr & /opt. Paths with spaces, which the packer refuses, are Ghostty's themes only.
+# What the added packages own under /usr & /opt, but %ghost files. LocalSearch's autostart file, in /etc, is left out: Files
+# starts it over D-Bus. Paths with spaces, which the packer refuses, are Ghostty's themes only.
 RUN <<'EOF'
 set -euo pipefail
-rpm -ql $(< /tmp/added) | grep -E '^/(usr|opt)/' | grep -v '^/usr/lib/\.build-id' | sort -u > /tmp/owned
+rpm -q --qf '[%{FILEFLAGS:fflags}\t%{FILENAMES}\n]' $(< /tmp/added) | awk -F'\t' '$1 !~ /g/ { print $2 }' | sort -u > /tmp/files
+etc=$(grep '^/etc/' /tmp/files | grep -vx /etc/xdg/autostart/localsearch-3.desktop || true)
+[ -z "$etc" ] || { echo "the packages need files in /etc, which a sysext cannot carry: $etc" >&2; exit 1; }
+grep -E '^/(usr|opt)/' /tmp/files | grep -v '^/usr/lib/\.build-id' > /tmp/owned
 odd=$(grep '[[:space:]"\\]' /tmp/owned || true)
 if [ -n "$odd" ] && grep -v '^/usr/share/ghostty/themes/' <<< "$odd"; then echo "paths with spaces, quotes or backslashes" >&2; exit 1; fi
 echo "left out, as their names hold spaces: $(grep -c . <<< "$odd") of Ghostty's themes"

@@ -703,7 +703,7 @@ nvidia out="output/nvidia":
     {{ just_executable() }} --justfile {{ justfile() }} nvidia-test "{{ out }}/nvidia-$(< "{{ out }}/version")-x86-64.raw" "{{ out }}/verity.crt"
 
 # Build the workstation sysext's tree for the built workstation into OUT/tree, & its version into OUT/version: a hash of
-# its packages & of sysexts/workstation/
+# its packages, the workstation's & sysexts/workstation/
 workstation-sysext-tree out:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -719,7 +719,9 @@ workstation-sysext-tree out:
         stat -c '%n %a' "$f"
         if [[ -L $f ]]; then readlink "$f"; else cat "$f"; fi
     done | sha256sum)
-    { echo "$src"; {{ podman }} run --rm -v "$built:/b:ro" --security-opt label=disable quay.io/fedora/fedora:45 cat /b/packages; } |
+    # the workstation's packages too: one built on another workstation is another version
+    { echo "$src"; {{ podman }} run --rm -v "$built:/b:ro" --security-opt label=disable quay.io/fedora/fedora:45 cat /b/packages
+        {{ podman }} run --rm {{ WORKSTATION_IMAGE }} rpm -qa | LC_ALL=C sort; } |
         sha256sum | cut -c1-12 > "{{ out }}/version"
 
 # Pack OUT/tree as OUT/workstation-<version>-<arch>.raw, signed as nvidia-pack signs
@@ -729,7 +731,7 @@ workstation-sysext-pack out:
     d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
     v=$(< "{{ out }}/version") keys=$(mktemp -d)
     trap 'rm -rf -- "$keys"' EXIT
-    case $(uname -m) in x86_64) arch=x86-64 ;; aarch64) arch=arm64 ;; esac
+    case $(uname -m) in x86_64) arch=x86-64 ;; aarch64) arch=arm64 ;; *) echo "no sysext for $(uname -m)" >&2; exit 1 ;; esac
     rm -f "{{ out }}"/workstation-*.raw
     # userspace only: it merges on any Fedora 45 base, whatever its kernel
     EXT_NAME=workstation EXT_VERSION=$v EXT_TREE="{{ out }}/tree" EXT_ARCH=$arch EXT_ID=fedora EXT_VERSION_ID=45 \
@@ -769,6 +771,11 @@ workstation-sysext-test raw cert:
         install -D -m 0644 /verity.crt /run/verity.d/test.crt
         systemd-sysext refresh
         [[ -e $rel ]] || fail "it does not merge once its certificate is trusted"
+        mnt=$(mktemp -d)
+        systemd-dissect --image-policy=root=signed+absent:usr=signed+absent --mount --read-only /ext.raw "$mnt"
+        bad=$(find "$mnt" -printf "%Z %P\n" | grep -m1 -E "^\?|:unlabeled_t:" || true)
+        systemd-dissect --umount "$mnt"
+        [[ -z $bad ]] || fail "unlabelled: $bad"
         grep -qx ID=fedora "$rel" && grep -qx VERSION_ID=45 "$rel" && ! grep -q ^SYSEXT_LEVEL= "$rel" ||
             fail "it is not for every Fedora 45 kernel: $(tr "\n" " " < "$rel")"
         missing=$(systemd-dissect --image-policy="*" --list /ext.raw | sed "s|^/||" | grep -E "^(usr|opt)/" | while read -r f; do
@@ -783,7 +790,7 @@ workstation-sysext-test raw cert:
         [[ $schemas == /usr/share/workstation-sysext/glib-2.0/schemas* ]] || fail "sessions do not get its GSettings schemas"
         XDG_DATA_DIRS=/none GSETTINGS_SCHEMA_DIR=$schemas gsettings list-keys org.gnome.nautilus.preferences > /dev/null ||
             fail "Nautilus has no schemas"
-        echo "ok   workstation sysext: signed, merges on any Fedora 45 kernel, its programs find their libraries & run"
+        echo "ok   workstation sysext: signed, labelled, merges on any Fedora 45 kernel, its programs find their libraries & run"
     '
 
 # Build, pack & check the workstation sysext for the built workstation into OUT
@@ -916,7 +923,7 @@ nvidia-publish commit key:
 workstation-sysext-push raw commit:
     #!/usr/bin/env bash
     set -euo pipefail
-    [[ {{ raw }} =~ workstation-[0-9a-f]+-(x86-64|arm64)\.raw$ ]] || { echo "not a workstation sysext: {{ raw }}" >&2; exit 1; }
+    [[ "{{ raw }}" =~ workstation-[0-9a-f]+-(x86-64|arm64)\.raw$ ]] || { echo "not a workstation sysext: {{ raw }}" >&2; exit 1; }
     artifact={{ sysexts }}/workstation:{{ commit }}-${BASH_REMATCH[1]}
     {{ podman }} artifact rm "$artifact" 2> /dev/null || true
     {{ podman }} artifact add "$artifact" "{{ raw }}"

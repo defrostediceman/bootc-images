@@ -187,7 +187,7 @@ kernel = true
 
 The applications the [workstation](#workstation) leaves out, as a sysext for it: an OCI artifact holding
 `workstation-<hash>-<arch>.raw`, signed as nvidia's is, tagged `<hash>-<arch>`, published once & never moved, and
-`45-<arch>`, which follows the newest. The hash covers its packages' versions & [sysexts/workstation](sysexts/workstation),
+`45-<arch>`, which follows the newest. The hash covers its packages' versions, the workstation's it was built on & [sysexts/workstation](sysexts/workstation),
 so a rebuild that changes nothing publishes nothing new.
 
 | What | From | Key |
