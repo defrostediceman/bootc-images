@@ -305,15 +305,17 @@ test:
         -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "$tested" \
         bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check \
         --root-ssh-authorized-keys /work/key.pub --karg console=ttyS0,115200n8 --via-loopback /work/disk.raw
-    sudo chown "$(id -u)" "$work/disk.raw"
+    # bootc writes into the file made above, which stays this user's, for qemu
+    [[ -O $work/disk.raw ]] || { echo "boot: bootc replaced $work/disk.raw" >&2; exit 1; }
 
     code=/usr/share/edk2/ovmf/OVMF_CODE_4M.secboot.qcow2 vars=/usr/share/edk2/ovmf/OVMF_VARS_4M.secboot.qcow2 format=qcow2
     [[ -e $code ]] || code=/usr/share/OVMF/OVMF_CODE_4M.ms.fd vars=/usr/share/OVMF/OVMF_VARS_4M.ms.fd format=raw
     start() {
-        sudo podman run --rm --security-opt label=disable -v "$(dirname "$vars"):/fw:ro" -v "$work:/work" "$tools" \
-            virt-fw-vars -i "/fw/${vars##*/}" -o /work/vars --set-"$([[ $1 = on ]] && echo true || echo false)" SecureBootEnable \
-            --add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 /work/fedora.der > /dev/null
-        sudo chown "$(id -u)" "$work/vars"
+        # written out through this user's shell, so the file is this user's, for qemu
+        sudo podman run --rm --security-opt label=disable -v "$(dirname "$vars"):/fw:ro" -v "$work/fedora.der:/fedora.der:ro" "$tools" \
+            bash -c 'virt-fw-vars -i "/fw/$1" -o /tmp/vars --set-"$2" SecureBootEnable \
+                --add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 /fedora.der > /dev/null && cat /tmp/vars' - \
+            "${vars##*/}" "$([[ $1 = on ]] && echo true || echo false)" > "$work/vars"
         qemu-system-x86_64 -machine q35,accel=kvm,smm=on -global driver=cfi.pflash01,property=secure,value=on \
             -cpu host -smp 2 -m 2048 -display none -serial "file:$work/console" \
             -drive "if=pflash,format=$format,readonly=on,file=$code" -drive "if=pflash,format=$format,file=$work/vars" \
