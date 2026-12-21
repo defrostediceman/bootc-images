@@ -101,12 +101,12 @@ jobs:
       - id: workstation-sysext
         uses: defrostediceman/actions/ext@main
         with:
-          # userspace only: it merges on any Fedora 45 base, whatever its kernel
+          # userspace only: it merges on the workstation (ID_LIKE=novatron-workstation) of Fedora 45, whatever its kernel
           name: workstation
           version: ${{ steps.workstation.outputs.version }}
           tree: ${{ runner.temp }}/workstation/tree
           arch: ${{ matrix.arch == 'amd64' && 'x86-64' || 'arm64' }}
-          id: fedora
+          id: novatron-workstation
           version-id: "45"
           out: ${{ runner.temp }}/workstation
           key: ${{ secrets.EXT_SIGNING_KEY }}
@@ -168,5 +168,6 @@ jobs:
           else
               echo "::warning::the nvidia sysext is not published: MOK_PRIVATE_KEY, MOK_CERT_DER or EXT_SIGNING_KEY is not set"
           fi
-          just publish "$GITHUB_SHA" "$RUNNER_TEMP/key"
+          # & the workstation sysext, so a workstation never updates to one whose sysext is missing
           just sysext-publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"
+          just publish "$GITHUB_SHA" "$RUNNER_TEMP/key"

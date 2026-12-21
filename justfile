@@ -418,11 +418,13 @@ workstation-check:
     same() {
         {{ podman }} run --rm "$1" bash -c 'shopt -s nullglob; ls /usr/lib/modules; rpm -qa "kernel*" | sort
             find /usr/lib/modules -type f ! -name initramfs.img -print0 | sort -z | xargs -0 sha256sum
-            sha256sum /usr/lib/os-release /usr/lib/systemd/{sysext,confext}.conf.d/* /usr/lib/verity.d/*'
+            grep -vE "^(ID_LIKE|VARIANT|VARIANT_ID)=" /usr/lib/os-release | sha256sum /usr/lib/systemd/{sysext,confext}.conf.d/* /usr/lib/verity.d/*'
     }
     initrd() {
         {{ podman }} run --rm "$1" bash -c 'lsinitrd /usr/lib/modules/*/initramfs.img' | awk '/^[-dlcbps][-rwxsStT]{9} / { print $9 }' | sort -u
     }
+    {{ podman }} run --rm {{ WORKSTATION_IMAGE }} grep -qx ID_LIKE=novatron-workstation /usr/lib/os-release ||
+        { echo "the workstation's os-release is not like novatron-workstation, which its sysexts need" >&2; exit 1; }
     diff <(same {{ TEST_IMAGE }}) <(same {{ WORKSTATION_IMAGE }}) ||
         { echo "the workstation's kernel, modules, os-release or extension policy is not its base's" >&2; exit 1; }
     lost=$(comm -23 <(initrd {{ TEST_IMAGE }}) <(initrd {{ WORKSTATION_IMAGE }}))
@@ -738,8 +740,10 @@ sysext-pack name out:
     trap 'rm -rf -- "$keys"' EXIT
     case $(uname -m) in x86_64) arch=x86-64 ;; aarch64) arch=arm64 ;; *) echo "no sysext for $(uname -m)" >&2; exit 1 ;; esac
     rm -f "{{ out }}/{{ name }}"-*.raw
-    # userspace only: it merges on any Fedora 45 base, whatever its kernel
-    EXT_NAME={{ name }} EXT_VERSION=$v EXT_TREE="{{ out }}/tree" EXT_ARCH=$arch EXT_ID=fedora EXT_VERSION_ID=45 \
+    # userspace only: it merges on any Fedora 45 base, whatever its kernel, or, for the workstation's, on the workstation
+    id=fedora
+    [[ {{ name }} != workstation ]] || id=novatron-workstation
+    EXT_NAME={{ name }} EXT_VERSION=$v EXT_TREE="{{ out }}/tree" EXT_ARCH=$arch EXT_ID=$id EXT_VERSION_ID=45 \
         {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-build "{{ out }}"
     if [[ -n ${EXT_SIGNING_KEY:-} ]]; then
         cert=${EXTENSION_CERT:-$(ls fedora/system-files/usr/lib/verity.d/*.crt)}
@@ -756,7 +760,8 @@ sysext-pack name out:
         ext-sign "{{ out }}/{{ name }}-$v-$arch.raw"
     cp "$cert" "{{ out }}/verity.crt"
 
-# Check RAW on the built workstation: it merges only once CERT is trusted, on any Fedora 45 kernel, & what it holds runs
+# Check RAW on the built workstation: it merges only once CERT is trusted, on any Fedora 45 kernel, & what it holds runs;
+# & that the plain base refuses it
 workstation-sysext-test raw cert:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -781,8 +786,8 @@ workstation-sysext-test raw cert:
         bad=$(find "$mnt" -printf "%Z %P\n" | grep -m1 -E "^\?|:unlabeled_t:" || true)
         systemd-dissect --umount "$mnt"
         [[ -z $bad ]] || fail "unlabelled: $bad"
-        grep -qx ID=fedora "$rel" && grep -qx VERSION_ID=45 "$rel" && ! grep -q ^SYSEXT_LEVEL= "$rel" ||
-            fail "it is not for every Fedora 45 kernel: $(tr "\n" " " < "$rel")"
+        grep -qx ID=novatron-workstation "$rel" && grep -qx VERSION_ID=45 "$rel" && ! grep -q ^SYSEXT_LEVEL= "$rel" ||
+            fail "it is not for the workstation of every Fedora 45 kernel: $(tr "\n" " " < "$rel")"
         missing=$(systemd-dissect --image-policy="*" --list /ext.raw | sed "s|^/||" | grep -E "^(usr|opt)/" | while read -r f; do
             [[ -f /$f && ! -L /$f && $(head -c4 "/$f" | od -An -c | tr -d " ") == 177ELF ]] || continue
             # a program'"'"'s own libraries, in its directory under /usr/lib, are found there
@@ -797,7 +802,19 @@ workstation-sysext-test raw cert:
         [[ $schemas == /usr/share/workstation-sysext/glib-2.0/schemas* ]] || fail "sessions do not get its GSettings schemas"
         XDG_DATA_DIRS=/none GSETTINGS_SCHEMA_DIR=$schemas gsettings list-keys org.gnome.nautilus.preferences > /dev/null ||
             fail "Nautilus has no schemas"
-        echo "ok   workstation sysext: signed, labelled, merges on any Fedora 45 kernel, its programs find their libraries & run"
+        echo "ok   workstation sysext: signed, labelled, merges on the workstation of any Fedora 45 kernel, its programs find their libraries & run"
+    '
+    # & not on the plain base, though its certificate is trusted
+    {{ podman }} run --rm --privileged --security-opt label=disable --tmpfs /run -v /dev:/dev -v "$raw:/ext.raw:ro" \
+        -v "$cert:/verity.crt:ro" {{ TEST_IMAGE }} bash -euo pipefail -c '
+        mount --make-rshared /
+        mkdir -p /run/extensions
+        ln -s /ext.raw /run/extensions/workstation.raw
+        install -D -m 0644 /verity.crt /run/verity.d/test.crt
+        out=$(systemd-sysext merge --no-reload 2>&1 || true)
+        if [[ -e /usr/lib/extension-release.d/extension-release.workstation ]]; then echo "FAIL it merges on the plain base" >&2; exit 1; fi
+        grep -q "incompatible" <<< "$out" || { echo "FAIL not refused as incompatible: $out" >&2; exit 1; }
+        echo "ok   workstation sysext: refused on the plain base"
     '
 
 # Build, pack & check the workstation sysext for the built workstation into OUT

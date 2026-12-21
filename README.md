@@ -62,7 +62,8 @@ Files. They come from Flatpak or sysexts.
 - Packages are installed without their weak dependencies, & none of the base's is changed, which the build checks. Fedora's GNOME still needs WebKitGTK (for online accounts &
   the shell's portal login), Evolution Data Server & Samba's client libraries.
 - Its kernel, modules, `os-release` & extension policy are the base's, which the build & the tests check, so the
-  base's sysexts, such as [nvidia](#nvidia), merge on it too. Its initramfs is rebuilt: it holds all the base's does,
+  base's sysexts, such as [nvidia](#nvidia), merge on it too. `os-release` adds only `VARIANT_ID=workstation` &
+  `ID_LIKE=novatron-workstation`, for the sysexts of the workstation only, such as [workstation](#workstation-1). Its initramfs is rebuilt: it holds all the base's does,
   & Intel's graphics drivers (i915 & xe) with their GuC, HuC & DMC firmware, as they start there.
 - Firmware for laptops, from Fedora's split packages: Intel graphics, Wi-Fi (`iwlwifi`, both firmware APIs), Bluetooth,
   audio (SOF, AVS, Cirrus amplifiers & ALSA's UCM profiles), camera (IVSC) & NPU, Realtek, the rest of `linux-firmware`,
@@ -199,9 +200,11 @@ so a rebuild that changes nothing publishes nothing new.
 - The two keys are checked against the SHA-256 pinned in [its Containerfile](sysexts/workstation/Containerfile), then
   by fingerprint, & each repository gives only its own package. A key that changes fails the build until the pin is
   bumped.
-- It holds what the packages add to the workstation, & no package of the workstation's may change. It carries `ID=fedora`
-  & `VERSION_ID=45`, no `SYSEXT_LEVEL`, so it merges on any Fedora 45 base whatever its kernel, & outlives kernel updates.
-  On the plain base it merges too, but its programs need the workstation's libraries.
+- It holds what the packages add to the workstation, & no package of the workstation's may change. It carries
+  `ID=novatron-workstation` & `VERSION_ID=45`, no `SYSEXT_LEVEL`: it merges on the workstation only, whose `os-release`
+  has `ID_LIKE=novatron-workstation`, whatever its kernel, & outlives kernel updates. The plain base refuses it.
+- Units the packages' scriptlets enable are enabled from `/usr/lib` instead of `/etc`. A package that adds an SELinux
+  module, or links units otherwise, fails the build.
 - Its GSettings schemas are compiled in `/usr/share/workstation-sysext/glib-2.0/schemas`, which sessions get as
   `GSETTINGS_SCHEMA_DIR` from `environment.d`, as a sysext cannot rebuild the base's. It carries the hicolor icon cache
   with its icons in it.
