@@ -488,7 +488,8 @@ test-workstation *exts:
     for raw in /var/tmp/ext/*.raw; do
         f=${raw##*/} rel=$(systemd-dissect --image-policy='*' --list "$raw" | grep -m1 'extension-release\.d/extension-release\.')
         name=${rel##*/extension-release.}
-        install -D -m 0644 "$raw" "/run/extensions/$f"
+        # linked, not copied: /run is small
+        mkdir -p /run/extensions && ln -sf "$raw" "/run/extensions/$f"
         systemd-sysext refresh
         if trusted "${raw%.raw}.crt"; then echo "note $name is signed for a certificate the image trusts"; else
             check "$name is refused while its certificate is not trusted" bash -c "! test -e /usr/lib/extension-release.d/extension-release.$name"
