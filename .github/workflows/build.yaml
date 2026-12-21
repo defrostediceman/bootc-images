@@ -69,7 +69,7 @@ jobs:
       - if: matrix.arch == 'amd64'
         id: sysext
         # the signed ext action, from its branch until defrostediceman/actions#33 merges: then @main
-        uses: defrostediceman/actions/ext@feat/ext-builder
+        uses: defrostediceman/actions/ext@main
         with:
           # named & levelled for its kernel: one per kernel sits in /var/lib/extensions, & each merges only on its own
           name: nvidia-${{ steps.nvidia.outputs.kernel }}

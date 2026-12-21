@@ -179,7 +179,7 @@ docker:
 sudo, KVM, QEMU and OVMF. Pull requests build both architectures and boot the amd64 one.
 
 `just nvidia` builds the nvidia sysext for the built image, packs & signs it with the
-[ext action](https://github.com/defrostediceman/actions)'s recipes (from their `feat/ext-builder` branch until it merges;
+[ext action](https://github.com/defrostediceman/actions)'s recipes (from `main`;
 `ACTIONS_REF` or `ACTIONS` picks others) and checks it. The modules are compiled with no key in reach, then signed in a
 layer of their own with no network. Pull requests sign the modules & the image with keys made for the run; `main` with the
 `publish` environment's `MOK_PRIVATE_KEY` & `MOK_CERT_DER` (base64) & `EXT_SIGNING_KEY` (PEM, for the certificate in

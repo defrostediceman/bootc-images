@@ -7,7 +7,7 @@ export TEST_IMAGE := env("TEST_IMAGE", "localhost/fedora-bootc:" + version)
 sysexts := registry + "/fedora-bootc-sysext"
 
 # The actions' branch the nvidia sysext is packed & signed with: main, once its ext recipes are merged
-actions_ref := "feat/ext-builder"
+actions_ref := "main"
 # root's podman keeps its state out of this user's XDG_RUNTIME_DIR, which sudo keeps on GitHub's runners, so this
 # user's podman can still run its containers after it
 podman := if `id -u` == "0" { "podman" } else { "sudo env -u XDG_RUNTIME_DIR podman" }
