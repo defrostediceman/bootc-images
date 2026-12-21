@@ -432,7 +432,7 @@ workstation-check:
         { read -r base; read -r ws; echo "note size: the base $((base >> 20)) MiB, the workstation $((ws >> 20)) MiB"; }
 
 # Install the built workstation to a disk, boot it in a VM & check it over SSH. Each RAW CERT given, such as the
-# nvidia sysext of the base's kernel, is refused until CERT is trusted, & then merges.
+# nvidia sysext of the base's kernel or the workstation sysext, is refused until CERT is trusted, & then merges & runs.
 [positional-arguments]
 test-workstation *exts:
     #!/usr/bin/env bash
@@ -494,6 +494,16 @@ test-workstation *exts:
     read -r -d '' with_exts << 'EOF' || true
     merged() { test -e "/usr/lib/extension-release.d/extension-release.$1"; }
     trusted() { local c; for c in /usr/lib/verity.d/*.crt; do cmp -s "$c" "$1" && return; done; return 1; }
+    # on the greeter's Wayland display, as its user: Nautilus needs a display even for --version
+    nautilus_runs() {
+        local pid user run sock
+        for pid in $(pgrep -x gnome-shell); do user=$(ps -o user= -p "$pid"); [[ $user != gdm* ]] || break; done
+        [[ $user == gdm* ]] || return 1
+        run=/run/user/$(id -u "$user")
+        sock=$(find "$run" -maxdepth 1 -type s -name 'wayland-[0-9]' -printf '%f\n' | head -1)
+        runuser -u "$user" -- env XDG_RUNTIME_DIR="$run" WAYLAND_DISPLAY="$sock" DBUS_SESSION_BUS_ADDRESS="unix:path=$run/bus" \
+            GSETTINGS_SCHEMA_DIR=/usr/share/workstation-sysext/glib-2.0/schemas nautilus --version | grep -i 'nautilus [0-9]'
+    }
     for raw in /var/tmp/ext/*.raw; do
         f=${raw##*/} rel=$(systemd-dissect --image-policy='*' --list "$raw" | grep -m1 'extension-release\.d/extension-release\.')
         name=${rel##*/extension-release.}
@@ -508,6 +518,11 @@ test-workstation *exts:
         check "& merges once it is" merged "$name"
         case $name in
             nvidia-*) check "its modules are this kernel's" bash -c 'modinfo -n nvidia_rs | tee /dev/stderr | grep -q "/modules/$(uname -r)/extra/nvdriver/nvidia_rs.ko"' ;;
+            workstation)
+                check "Ghostty runs" bash -c 'ghostty --version | grep "^Ghostty "'
+                check "Firefox Beta runs" bash -c 'firefox-beta --version | grep -E "^Mozilla Firefox [0-9.]+b[0-9]+$"'
+                check "Nautilus runs" nautilus_runs
+                ;;
         esac
         rm -f "/run/extensions/$f" "/run/verity.d/${f%.raw}.crt"
         systemd-sysext refresh
@@ -687,6 +702,96 @@ nvidia out="output/nvidia":
     {{ just_executable() }} --justfile {{ justfile() }} nvidia-pack "{{ out }}"
     {{ just_executable() }} --justfile {{ justfile() }} nvidia-test "{{ out }}/nvidia-$(< "{{ out }}/version")-x86-64.raw" "{{ out }}/verity.crt"
 
+# Build the workstation sysext's tree for the built workstation into OUT/tree, & its version into OUT/version: a hash of
+# its packages & of sysexts/workstation/
+workstation-sysext-tree out:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    built=$(mktemp -d -p "${TMPDIR:-/var/tmp}")
+    trap '{{ podman }} run --rm -v "$built:/b" --security-opt label=disable quay.io/fedora/fedora:45 rm -rf /b/usr /b/packages; rmdir -- "$built"' EXIT
+    rm -rf -- "{{ out }}/tree"
+    mkdir -p "{{ out }}/tree"
+    {{ podman }} build --pull=newer --build-arg BASE={{ WORKSTATION_IMAGE }} --output type=local,dest="$built" \
+        -f sysexts/workstation/Containerfile .
+    # through tar, so the tree is the caller's, as the packer reads it
+    {{ podman }} run --rm -v "$built:/b:ro" --security-opt label=disable quay.io/fedora/fedora:45 tar -C /b -c usr | tar -x -C "{{ out }}/tree"
+    src=$(cd sysexts/workstation && find . \( -type f -o -type l \) | LC_ALL=C sort | while read -r f; do
+        stat -c '%n %a' "$f"
+        if [[ -L $f ]]; then readlink "$f"; else cat "$f"; fi
+    done | sha256sum)
+    { echo "$src"; {{ podman }} run --rm -v "$built:/b:ro" --security-opt label=disable quay.io/fedora/fedora:45 cat /b/packages; } |
+        sha256sum | cut -c1-12 > "{{ out }}/version"
+
+# Pack OUT/tree as OUT/workstation-<version>-<arch>.raw, signed as nvidia-pack signs
+workstation-sysext-pack out:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
+    v=$(< "{{ out }}/version") keys=$(mktemp -d)
+    trap 'rm -rf -- "$keys"' EXIT
+    case $(uname -m) in x86_64) arch=x86-64 ;; aarch64) arch=arm64 ;; esac
+    rm -f "{{ out }}"/workstation-*.raw
+    # userspace only: it merges on any Fedora 45 base, whatever its kernel
+    EXT_NAME=workstation EXT_VERSION=$v EXT_TREE="{{ out }}/tree" EXT_ARCH=$arch EXT_ID=fedora EXT_VERSION_ID=45 \
+        {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-build "{{ out }}"
+    if [[ -n ${EXT_SIGNING_KEY:-} ]]; then
+        cert=${EXTENSION_CERT:-$(ls fedora/system-files/usr/lib/verity.d/*.crt)}
+        [[ $cert != *$'\n'* && -s $cert ]] || { echo "one certificate is needed, not: $cert" >&2; exit 1; }
+        key=$EXT_SIGNING_KEY
+    else
+        echo "signing the sysext for a certificate made for this build"
+        cert=$keys/cert
+        (umask 077 && openssl req -quiet -new -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=test extensions" \
+            -keyout "$keys/key" -out "$cert" 2> /dev/null)
+        key=$(< "$keys/key")
+    fi
+    EXT_SIGNING_KEY=$key EXT_CERT=$cert {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . \
+        ext-sign "{{ out }}/workstation-$v-$arch.raw"
+    cp "$cert" "{{ out }}/verity.crt"
+
+# Check RAW on the built workstation: it merges only once CERT is trusted, on any Fedora 45 kernel, & what it holds runs
+workstation-sysext-test raw cert:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    raw=$(realpath -e -- "{{ raw }}") cert=$(realpath -e -- "{{ cert }}")
+    {{ podman }} run --rm --privileged --security-opt label=disable --tmpfs /run -v /dev:/dev -v "$raw:/ext.raw:ro" \
+        -v "$cert:/verity.crt:ro" {{ WORKSTATION_IMAGE }} bash -euo pipefail -c '
+        fail() { echo "FAIL $*" >&2; exit 1; }
+        # systemd-sysext mounts in a namespace of its own, & its /usr must reach this one
+        mount --make-rshared /
+        # only the certificate it is signed for is trusted: hide those the image ships, such as the real one
+        for d in /usr/lib/verity.d /etc/verity.d; do [[ ! -d $d ]] || mount -t tmpfs none "$d"; done
+        rel=/usr/lib/extension-release.d/extension-release.workstation
+        mkdir -p /run/extensions
+        ln -s /ext.raw /run/extensions/workstation.raw
+        systemd-sysext merge > /dev/null 2>&1 || true
+        [[ ! -e $rel ]] || fail "it merges with no certificate trusted"
+        install -D -m 0644 /verity.crt /run/verity.d/test.crt
+        systemd-sysext refresh
+        [[ -e $rel ]] || fail "it does not merge once its certificate is trusted"
+        grep -qx ID=fedora "$rel" && grep -qx VERSION_ID=45 "$rel" && ! grep -q ^SYSEXT_LEVEL= "$rel" ||
+            fail "it is not for every Fedora 45 kernel: $(tr "\n" " " < "$rel")"
+        missing=$(systemd-dissect --image-policy="*" --list /ext.raw | sed "s|^/||" | grep -E "^(usr|opt)/" | while read -r f; do
+            [[ -f /$f && ! -L /$f && $(head -c4 "/$f" | od -An -c | tr -d " ") == 177ELF ]] || continue
+            ldd "/$f" 2> /dev/null | sed -n "s|^\t*\(.*\) => not found|/$f: \1|p"
+        done)
+        [[ -z $missing ]] || fail "libraries not found: $missing"
+        [[ $(ghostty --version | head -1) == Ghostty\ * ]] || fail "ghostty does not run"
+        [[ $(firefox-beta --version) =~ ^Mozilla\ Firefox\ [0-9.]+b[0-9]+$ ]] || fail "firefox-beta does not run, or is no beta"
+        env=$(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)
+        schemas=$(sed -n "s/^GSETTINGS_SCHEMA_DIR=//p" <<< "$env")
+        [[ $schemas == /usr/share/workstation-sysext/glib-2.0/schemas* ]] || fail "sessions do not get its GSettings schemas"
+        XDG_DATA_DIRS=/none GSETTINGS_SCHEMA_DIR=$schemas gsettings list-keys org.gnome.nautilus.preferences > /dev/null ||
+            fail "Nautilus has no schemas"
+        echo "ok   workstation sysext: signed, merges on any Fedora 45 kernel, its programs find their libraries & run"
+    '
+
+# Build, pack & check the workstation sysext for the built workstation into OUT
+workstation-sysext out="output/workstation":
+    {{ just_executable() }} --justfile {{ justfile() }} workstation-sysext-tree "{{ out }}"
+    {{ just_executable() }} --justfile {{ justfile() }} workstation-sysext-pack "{{ out }}"
+    {{ just_executable() }} --justfile {{ justfile() }} workstation-sysext-test "{{ out }}"/workstation-*.raw "{{ out }}/verity.crt"
+
 # The shared actions: the copy ACTIONS names, or main, cached
 _actions:
     #!/usr/bin/env bash
@@ -806,3 +911,45 @@ nvidia-publish commit key:
         sign "{{ commit }}" "$version"
     fi
     sign "$version" "$kver"
+
+# Push RAW as the commit's workstation sysext for its architecture, unsigned, for the publish job
+workstation-sysext-push raw commit:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ {{ raw }} =~ workstation-[0-9a-f]+-(x86-64|arm64)\.raw$ ]] || { echo "not a workstation sysext: {{ raw }}" >&2; exit 1; }
+    artifact={{ sysexts }}/workstation:{{ commit }}-${BASH_REMATCH[1]}
+    {{ podman }} artifact rm "$artifact" 2> /dev/null || true
+    {{ podman }} artifact add "$artifact" "{{ raw }}"
+    {{ podman }} artifact push "$artifact"
+
+# Sign a commit's workstation sysexts with KEY, then tag each with its version & move 45 to it, by architecture:
+# VERSION-ARCH & 45-ARCH
+workstation-sysext-publish commit key:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    repo={{ sysexts }}/workstation
+    conf=$(mktemp -d)
+    trap 'rm -rf "$conf"' EXIT
+    printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$repo" > "$conf/r.yaml"
+    : > "$conf/pass"
+    sign() {
+        skopeo --registries.d "$conf" copy --sign-by-sigstore-private-key "{{ key }}" --sign-passphrase-file "$conf/pass" \
+            --sign-identity "$repo:$2" "docker://$repo:$1" "docker://$repo:$2-staged"
+        skopeo --registries.d "$conf" copy "docker://$repo:$2-staged" "docker://$repo:$2"
+    }
+    for arch in x86-64 arm64; do
+        if ! manifest=$(skopeo inspect --raw "docker://$repo:{{ commit }}-$arch" 2> /dev/null); then
+            echo "::warning::the workstation sysext for $arch is not published: EXT_SIGNING_KEY is not set, or its build failed"
+            continue
+        fi
+        file=$(jq -er '.layers[0].annotations["org.opencontainers.image.title"]' <<< "$manifest")
+        [[ $file =~ ^workstation-([0-9a-f]+)-$arch\.raw$ ]] || { echo "unexpected file in the artifact: $file" >&2; exit 1; }
+        version=${BASH_REMATCH[1]}-$arch
+        # a version is published once & never moved; 45 follows the newest
+        if skopeo inspect --raw "docker://$repo:$version" > /dev/null 2>&1; then
+            echo "$version is published already: kept, & 45-$arch moved to it"
+        else
+            sign "{{ commit }}-$arch" "$version"
+        fi
+        sign "$version" "{{ version }}-$arch"
+    done
