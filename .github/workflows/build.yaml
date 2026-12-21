@@ -29,12 +29,14 @@ jobs:
     runs-on: ${{ matrix.runner }}
     # Holds the signing key & only works on main, so a pull request never sees it.
     environment: ${{ github.ref == 'refs/heads/main' && 'publish' || '' }}
-    timeout-minutes: 45
+    timeout-minutes: 90
     permissions:
       contents: read
       packages: write
     env:
       CAN_SIGN: ${{ secrets.SIGNING_PRIVATE_KEY != '' }}
+      CAN_SIGN_MODULES: ${{ secrets.MOK_PRIVATE_KEY != '' && secrets.MOK_CERT_DER != '' }}
+      CAN_SIGN_EXTENSIONS: ${{ secrets.EXT_SIGNING_KEY != '' }}
     steps:
       - uses: defrostediceman/actions/checkout@main
       - uses: defrostediceman/actions/setup-just@main
@@ -51,6 +53,42 @@ jobs:
           sudo apt-get -qq install -y --no-install-recommends ovmf qemu-system-x86 >/dev/null
           sudo chmod 666 /dev/kvm
           just test
+      # The nvidia sysext, for this build's kernel: x86-64 only, as NVIDIA's driver is.
+      - if: matrix.arch == 'amd64'
+        id: nvidia
+        env:
+          MOK_PRIVATE_KEY: ${{ secrets.MOK_PRIVATE_KEY }}
+          MOK_CERT_DER: ${{ secrets.MOK_CERT_DER }}
+        run: |
+          just nvidia-tree "$RUNNER_TEMP/nvidia"
+          v=$(< "$RUNNER_TEMP/nvidia/version")
+          echo "kernel=${v%-*}" >> "$GITHUB_OUTPUT"
+          echo "hash=${v##*-}" >> "$GITHUB_OUTPUT"
+          certs=(fedora/system-files/usr/lib/verity.d/*.crt)
+          echo "cert=${certs[0]}" >> "$GITHUB_OUTPUT"
+      - if: matrix.arch == 'amd64'
+        id: sysext
+        # the signed ext action, from its branch until defrostediceman/actions#33 merges: then @main
+        uses: defrostediceman/actions/ext@main
+        with:
+          # named & levelled for its kernel: one per kernel sits in /var/lib/extensions, & each merges only on its own
+          name: nvidia-${{ steps.nvidia.outputs.kernel }}
+          version: ${{ steps.nvidia.outputs.hash }}
+          level: ${{ steps.nvidia.outputs.kernel }}
+          tree: ${{ runner.temp }}/nvidia/tree
+          arch: x86-64
+          id: fedora
+          reload-manager: "true"
+          out: ${{ runner.temp }}/nvidia
+          # signed for the certificate the base trusts; a pull request's for one made for the run
+          key: ${{ secrets.EXT_SIGNING_KEY }}
+          cert: ${{ steps.nvidia.outputs.cert }}
+          test: ${{ env.CAN_SIGN_EXTENSIONS != 'true' }}
+      - if: matrix.arch == 'amd64'
+        env:
+          RAW: ${{ steps.sysext.outputs.image }}
+          CERT: ${{ steps.sysext.outputs.cert }}
+        run: just nvidia-test "$RAW" "$CERT"
       # Nothing is pushed until it can be signed.
       - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true'
         env:
@@ -58,6 +96,12 @@ jobs:
         run: |
           sudo podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
           just push "$GITHUB_SHA" ${{ matrix.arch }}
+      # nor a sysext whose modules a test key signed
+      - if: matrix.arch == 'amd64' && github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_MODULES == 'true' && env.CAN_SIGN_EXTENSIONS == 'true'
+        env:
+          RAW: ${{ steps.sysext.outputs.image }}
+          MOK_CERT_DER: ${{ secrets.MOK_CERT_DER }}
+        run: just nvidia-push "$RAW" "$GITHUB_SHA"
   publish:
     needs: [lint, build]
     if: github.ref == 'refs/heads/main'
@@ -78,4 +122,10 @@ jobs:
           trap 'rm -f "$RUNNER_TEMP/key"' EXIT
           (umask 077; printf '%s\n' "$KEY" > "$RUNNER_TEMP/key")
           podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
+          # the nvidia sysext of the base's kernel first, so a machine never updates to a base whose sysext is missing
+          if skopeo inspect --raw "docker://ghcr.io/$GITHUB_REPOSITORY_OWNER/fedora-bootc-sysext/nvidia:$GITHUB_SHA" > /dev/null 2>&1; then
+              just nvidia-publish "$GITHUB_SHA" "$RUNNER_TEMP/key"
+          else
+              echo "::warning::the nvidia sysext is not published: MOK_PRIVATE_KEY, MOK_CERT_DER or EXT_SIGNING_KEY is not set"
+          fi
           just publish "$GITHUB_SHA" "$RUNNER_TEMP/key"

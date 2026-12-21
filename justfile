@@ -3,8 +3,14 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 registry := env("REGISTRY", "ghcr.io/defrostediceman")
 image := registry + "/fedora-bootc"
 version := "45"
-export TEST_IMAGE := "localhost/fedora-bootc:" + version
-podman := if `id -u` == "0" { "podman" } else { "sudo podman" }
+export TEST_IMAGE := env("TEST_IMAGE", "localhost/fedora-bootc:" + version)
+sysexts := registry + "/fedora-bootc-sysext"
+
+# The actions' branch the nvidia sysext is packed & signed with: main, once its ext recipes are merged
+actions_ref := "main"
+# root's podman keeps its state out of this user's XDG_RUNTIME_DIR, which sudo keeps on GitHub's runners, so this
+# user's podman can still run its containers after it
+podman := if `id -u` == "0" { "podman" } else { "sudo env -u XDG_RUNTIME_DIR podman" }
 
 [private]
 default:
@@ -13,7 +19,7 @@ default:
 # Build for this machine's architecture; ARGS go to podman
 build *args:
     {{ podman }} build --pull=newer --cap-add=all --device /dev/fuse --security-opt label=disable {{ args }} \
-        -t localhost/fedora-bootc:{{ version }} -f fedora/Containerfile fedora
+        -t {{ TEST_IMAGE }} -f fedora/Containerfile fedora
 
 # Install the built image to a disk, boot it in a VM with & without Secure Boot, & check it over SSH
 test:
@@ -147,6 +153,9 @@ test:
     check "a sysext of this kernel's level merged" test -e /usr/share/ext-test/level-ok
     check "one of another kernel's did not" test ! -e /usr/share/ext-test/level-bad
     check "one of this VERSION_ID still merges" test -e /usr/share/ext-test/vid
+    check "the os-release names the kernel as its SYSEXT_LEVEL" grep -qx "SYSEXT_LEVEL=$(uname -r)" /usr/lib/os-release
+    check "of two kernels' sysexts side by side, only this kernel's merged" test "$(cat /usr/share/kprobe/kernel)" = "$(uname -r)"
+    check "& in the initramfs" bash -c 'journalctl -b -o cat -u systemd-sysext-sysroot.service | grep "kprobe-$(uname -r)" | grep -v kprobe-0.0.0'
     # what is merged: the good sysexts & the confext, or less
     merged() {
         local m=
@@ -214,12 +223,12 @@ test:
     vm=
     cleanup() {
         [[ -z $vm ]] || kill "$vm" 2> /dev/null || true
-        sudo podman rmi -f "${TEST_IMAGE%:*}-signed-test:${TEST_IMAGE##*:}" > /dev/null 2>&1 || true
+        sudo env -u XDG_RUNTIME_DIR podman rmi -f "${TEST_IMAGE%:*}-signed-test:${TEST_IMAGE##*:}" > /dev/null 2>&1 || true
         sudo rm -rf "${work:?}"
     }
     trap cleanup EXIT
 
-    sudo podman run --rm "$image" bash -c '
+    sudo env -u XDG_RUNTIME_DIR podman run --rm "$image" bash -c '
         awk -F: "\$3 >= 1000 && \$3 < 60000" /etc/passwd /usr/lib/passwd
         grep -rshE "^u.? +[^ ]+ +[1-9][0-9]{3}([ :]|$)" /usr/lib/sysusers.d /etc/sysusers.d
         find /etc/ssh /usr/lib/ostree /etc/ostree /root/ -name "ssh_host_*" -o -name auth.json -o -name authorized_keys 2> /dev/null
@@ -230,17 +239,17 @@ test:
         exit 1
     }
 
-    tools=localhost/bootc-images-test
-    sudo podman build -q -t "$tools" - > /dev/null << 'EOT'
+    tools=localhost/novatron-test
+    sudo env -u XDG_RUNTIME_DIR podman build -q -t "$tools" - > /dev/null << 'EOT'
     FROM quay.io/fedora/fedora:45
     RUN dnf -y install --setopt=install_weak_deps=False python3-virt-firmware qemu-img \
         systemd-repart cryptsetup-libs erofs-utils openssl selinux-policy-targeted
     EOT
-    sudo podman run --rm "$image" cat /usr/share/secure-boot/fedora-systemd-boot.der > "$work/fedora.der"
+    sudo env -u XDG_RUNTIME_DIR podman run --rm "$image" cat /usr/share/secure-boot/fedora-systemd-boot.der > "$work/fedora.der"
 
     # Extensions signed for a certificate made for the test (one), for another (two), unsigned & with no verity
-    kver=$(sudo podman run --rm "$image" ls /usr/lib/modules)
-    sudo podman run --rm --security-opt label=disable -v "$work:/work" -e KVER="$kver" "$tools" bash -euo pipefail -c '
+    kver=$(sudo env -u XDG_RUNTIME_DIR podman run --rm "$image" ls /usr/lib/modules)
+    sudo env -u XDG_RUNTIME_DIR podman run --rm --security-opt label=disable -v "$work:/work" -e KVER="$kver" "$tools" bash -euo pipefail -c '
         cd /work
         mkdir ext trees
         for k in one two; do
@@ -276,6 +285,12 @@ test:
         sx level-bad ID=fedora SYSEXT_LEVEL=0.0
         sx vid ID=fedora VERSION_ID=45
         for b in bad-unsigned bad-other bad-plain anyarch; do sx "$b" ID=_any; done
+        # sysexts for two kernels, as after an update fetched its own: both hold the same file
+        for k in "$KVER" 0.0.0-1.fc45.x86_64; do
+            sx "kprobe-$k" ID=fedora "SYSEXT_LEVEL=$k"
+            mkdir -p "trees/kprobe-$k/usr/share/kprobe" && echo "$k" > "trees/kprobe-$k/usr/share/kprobe/kernel"
+            mk "kprobe-$k" sysext one x86-64
+        done
         mk probe-ext sysext one x86-64; mk level-ok sysext one x86-64; mk level-bad sysext one x86-64; mk vid sysext one x86-64
         mk bad-unsigned sysext unsigned x86-64; mk bad-other sysext two x86-64; mk bad-plain sysext plain x86-64
         mk anyarch sysext one arm64
@@ -298,10 +313,10 @@ test:
     printf '%s\n' "FROM $image" "COPY ext-one.crt /usr/lib/verity.d/test.crt" "RUN <<'X'" "set -euo pipefail" \
         'kver=$(ls /usr/lib/modules)' 'dracut --force --no-hostonly --kver "$kver" "/usr/lib/modules/$kver/initramfs.img"' \
         'lsinitrd "/usr/lib/modules/$kver/initramfs.img" > /tmp/initrd' 'grep -q " usr/lib/verity.d/test.crt$" /tmp/initrd' X > "$work/derived/Containerfile"
-    sudo podman build -q --cap-add=all --device /dev/fuse --security-opt label=disable -t "$tested" "$work/derived" > /dev/null
+    sudo env -u XDG_RUNTIME_DIR podman build -q --cap-add=all --device /dev/fuse --security-opt label=disable -t "$tested" "$work/derived" > /dev/null
     ssh-keygen -q -t ed25519 -N '' -f "$work/key"
     truncate -s 10G "$work/disk.raw"
-    sudo podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
+    sudo env -u XDG_RUNTIME_DIR podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
         -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "$tested" \
         bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check \
         --root-ssh-authorized-keys /work/key.pub --karg console=ttyS0,115200n8 --via-loopback /work/disk.raw
@@ -312,7 +327,7 @@ test:
     [[ -e $code ]] || code=/usr/share/OVMF/OVMF_CODE_4M.ms.fd vars=/usr/share/OVMF/OVMF_VARS_4M.ms.fd format=raw
     start() {
         # written out through this user's shell, so the file is this user's, for qemu
-        sudo podman run --rm --security-opt label=disable -v "$(dirname "$vars"):/fw:ro" -v "$work/fedora.der:/fedora.der:ro" "$tools" \
+        sudo env -u XDG_RUNTIME_DIR podman run --rm --security-opt label=disable -v "$(dirname "$vars"):/fw:ro" -v "$work/fedora.der:/fedora.der:ro" "$tools" \
             bash -c 'virt-fw-vars -i "/fw/$1" -o /tmp/vars --set-"$2" SecureBootEnable \
                 --add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 /fedora.der > /dev/null && cat /tmp/vars' - \
             "${vars##*/}" "$([[ $1 = on ]] && echo true || echo false)" > "$work/vars"
@@ -361,7 +376,7 @@ test:
     checks "$on_first_boot"
     run 'mkdir -p /var/tmp/ext /var/lib/confexts /var/lib/extensions'
     for f in "$work"/ext/*; do run "cat > /var/tmp/ext/${f##*/}" < "$f"; done
-    run 'cp /var/tmp/ext/probe.raw /var/lib/confexts/ && cp /var/tmp/ext/{probe-ext,level-ok,level-bad,vid}.raw /var/lib/extensions/'
+    run 'cp /var/tmp/ext/probe.raw /var/lib/confexts/ && cp /var/tmp/ext/{probe-ext,level-ok,level-bad,vid,kprobe-*}.raw /var/lib/extensions/'
     run systemctl poweroff || true
     wait "$vm"
     start on
@@ -387,6 +402,138 @@ test:
     reboot
     checks "$recovered"
 
+# The nvidia sysext's version, for the built image: its kernel, then a hash of sysexts/nvidia/
+nvidia-version:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    kver=$({{ podman }} run --rm {{ TEST_IMAGE }} ls /usr/lib/modules)
+    [[ $kver != *$'\n'* ]] || { echo "the image holds more than one kernel" >&2; exit 1; }
+    hash=$(cd sysexts/nvidia && find . \( -type f -o -type l \) | LC_ALL=C sort | while read -r f; do
+        stat -c '%n %a' "$f"
+        if [[ -L $f ]]; then readlink "$f"; else cat "$f"; fi
+    done | sha256sum | cut -c1-12)
+    echo "$kver-$hash"
+
+# Build the nvidia sysext's tree into OUT/tree; MOK_PRIVATE_KEY & MOK_CERT_DER (base64) sign it, else a test key
+nvidia-tree out:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    version=$({{ just_executable() }} --justfile {{ justfile() }} nvidia-version)
+    keys=$(mktemp -d) built=$(mktemp -d -p "${TMPDIR:-/var/tmp}")
+    trap 'rm -rf -- "$keys"; {{ podman }} run --rm -v "$built:/b" --security-opt label=disable quay.io/fedora/fedora:45 rm -rf /b/usr; rmdir -- "$built"' EXIT
+    if [[ -n ${MOK_PRIVATE_KEY:-} && -n ${MOK_CERT_DER:-} ]]; then
+        base64 -d <<< "$MOK_PRIVATE_KEY" > "$keys/key"
+        base64 -d <<< "$MOK_CERT_DER" > "$keys/cert"
+    else
+        echo "signing the modules with a test key made for this build"
+        (umask 077 && openssl req -new -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=test module signing" \
+            -addext extendedKeyUsage=codeSigning -keyout "$keys/key" -outform DER -out "$keys/cert" 2> /dev/null)
+    fi
+    rm -rf -- "{{ out }}/tree"
+    mkdir -p "{{ out }}/tree"
+    {{ podman }} build --pull=newer --build-arg BASE={{ TEST_IMAGE }} --build-arg KVER="${version%-*}" \
+        --build-arg MOK_FPR="$(sha256sum < "$keys/cert" | cut -d' ' -f1)" --secret id=MOK_PRIVATE_KEY,src="$keys/key" --secret id=MOK_CERT_DER,src="$keys/cert" \
+        --output type=local,dest="$built" -f sysexts/nvidia/Containerfile .
+    # through tar, so the tree is the caller's, as the packer reads it
+    {{ podman }} run --rm -v "$built:/b:ro" --security-opt label=disable quay.io/fedora/fedora:45 tar -C /b -c usr | tar -x -C "{{ out }}/tree"
+    echo "$version" > "{{ out }}/version"
+
+# Pack OUT/tree as OUT/nvidia-<version>-x86-64.raw, signed for EXTENSION_CERT (default: the one certificate in
+# fedora/system-files/usr/lib/verity.d) with EXT_SIGNING_KEY (PEM), or else for a certificate made for this
+# build; the certificate goes to OUT/verity.crt
+nvidia-pack out:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
+    v=$(< "{{ out }}/version") keys=$(mktemp -d)
+    trap 'rm -rf -- "$keys"' EXIT
+    rm -f "{{ out }}"/nvidia-*.raw
+    # named & levelled for its kernel: one per kernel sits in /var/lib/extensions, & each merges only on its own
+    EXT_NAME=nvidia-${v%-*} EXT_VERSION=${v##*-} EXT_LEVEL=${v%-*} EXT_TREE="{{ out }}/tree" EXT_ARCH=x86-64 \
+        EXT_ID=fedora EXT_RELOAD_MANAGER=1 \
+        {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-build "{{ out }}"
+    if [[ -n ${EXT_SIGNING_KEY:-} ]]; then
+        cert=${EXTENSION_CERT:-$(ls fedora/system-files/usr/lib/verity.d/*.crt)}
+        [[ $cert != *$'\n'* && -s $cert ]] || { echo "one certificate is needed, not: $cert" >&2; exit 1; }
+        key=$EXT_SIGNING_KEY
+    else
+        echo "signing the sysext for a certificate made for this build"
+        cert=$keys/cert
+        (umask 077 && openssl req -quiet -new -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=test extensions" \
+            -keyout "$keys/key" -out "$cert" 2> /dev/null)
+        key=$(< "$keys/key")
+    fi
+    EXT_SIGNING_KEY=$key EXT_CERT=$cert {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . \
+        ext-sign "{{ out }}/nvidia-$v-x86-64.raw"
+    cp "$cert" "{{ out }}/verity.crt"
+
+# Check RAW against the built image: it mounts only as signed for CERT, is labelled, its modules are signed & built
+# for the image's kernel, & each driver choice loads its own modules
+nvidia-test raw cert:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    raw=$(realpath -e -- "{{ raw }}") cert=$(realpath -e -- "{{ cert }}")
+    {{ podman }} run --rm --privileged --security-opt label=disable -v /dev:/dev -v "$raw:/nvidia.raw:ro" \
+        -v "$cert:/verity.crt:ro" {{ TEST_IMAGE }} bash -euo pipefail -c '
+        fail() { echo "FAIL $*" >&2; exit 1; }
+        kver=$(ls /usr/lib/modules) policy=root=signed+absent:usr=signed+absent
+        mnt=$(mktemp -d)
+        ! systemd-dissect --image-policy=$policy --mount --read-only /nvidia.raw "$mnt" > /dev/null 2>&1 || fail "it mounts with no certificate trusted"
+        install -D -m 0644 /verity.crt /run/verity.d/test.crt
+        systemd-dissect --image-policy=$policy --mount --read-only /nvidia.raw "$mnt" || fail "it is not signed for the certificate"
+        trap "systemd-dissect --umount $mnt" EXIT
+        rel=$mnt/usr/lib/extension-release.d/extension-release.nvidia-$kver
+        [[ -f $rel ]] || fail "it is not named for its kernel, nvidia-$kver"
+        grep -qx "SYSEXT_LEVEL=$kver" "$rel" && grep -qx ID=fedora "$rel" || fail "it does not merge on its kernel only"
+        grep -qx "SYSEXT_LEVEL=$kver" /usr/lib/os-release || fail "the image does not name its kernel as its SYSEXT_LEVEL"
+        bad=$(find "$mnt" -printf "%Z %P\n" | grep -m1 -E "^\?|:unlabeled_t:" || true)
+        [[ -z $bad ]] || fail "unlabelled: $bad"
+        [[ $(stat -c %C "$mnt/usr/lib/modules/$kver/extra/nvdriver/nvidia_rs.ko") == *:modules_object_t:* ]] || fail "modules are not modules_object_t"
+        [[ $(stat -L -c %C "$mnt/usr/lib64/libcuda.so.1") =~ :(lib_t|textrel_shlib_t): ]] || fail "libcuda is not labelled as a library"
+        for ko in "$mnt"/usr/lib/modules/"$kver"/extra/*/*.ko; do
+            [[ -n $(modinfo -F signer "$ko") ]] || fail "$ko is unsigned"
+            modinfo -F vermagic "$ko" | grep -q "^$kver " || fail "$ko is not built for $kver"
+        done
+        [[ -s $mnt/usr/share/doc/nvidia-sysext/LICENSE.nvidia ]] || fail "NVIDIA'"'"'s licence is missing"
+        [[ $(readlink "$mnt/usr/lib/modprobe.d/nvidia-driver.conf") == ../../share/nvidia-sysext/nvdriver.conf ]] || fail "nvdriver is not the default"
+        root=$(mktemp -d)
+        mkdir "$root/lib"
+        cp -a /usr/lib/modules "$root/lib/"
+        cp -a "$mnt/usr/lib/modules/." "$root/lib/modules/"
+        conf=$mnt/usr/share/nvidia-sysext
+        modprobe -C "$conf/nvdriver.conf" -d "$root" -S "$kver" -n -v nvidia-gpu > /tmp/chain
+        grep -q "extra/nvdriver/nvidia_rs_drm.ko modeset=1" /tmp/chain || fail "nvdriver.conf does not load nvdriver"
+        ! grep -q "extra/nvidia/" /tmp/chain || fail "nvdriver.conf loads NVIDIA modules too"
+        modprobe -C "$conf/nvidia-open.conf" -d "$root" -S "$kver" -n -v nvidia-gpu > /tmp/chain
+        grep -q "extra/nvidia/nvidia-drm.ko modeset=1 fbdev=1" /tmp/chain || fail "nvidia-open.conf does not load the open modules"
+        ! grep -q "extra/nvdriver/" /tmp/chain || fail "nvidia-open.conf loads nvdriver too"
+        echo "ok   nvidia sysext: signed, merges on its kernel only, labelled, modules signed & built for it, both driver choices resolve"
+    '
+
+# Build, pack & check the nvidia sysext for the built image into OUT
+nvidia out="output/nvidia":
+    {{ just_executable() }} --justfile {{ justfile() }} nvidia-tree "{{ out }}"
+    {{ just_executable() }} --justfile {{ justfile() }} nvidia-pack "{{ out }}"
+    {{ just_executable() }} --justfile {{ justfile() }} nvidia-test "{{ out }}/nvidia-$(< "{{ out }}/version")-x86-64.raw" "{{ out }}/verity.crt"
+
+# The shared actions: the copy ACTIONS names, or main, cached
+_actions:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -n ${ACTIONS:-} ]]; then realpath -e -- "$ACTIONS"; exit 0; fi
+    d=${XDG_CACHE_HOME:-$HOME/.cache}/defrostediceman-actions/repo
+    if [[ ! -d "$d/.git" ]]; then
+        rm -rf "$d.new"
+        git clone -q https://github.com/defrostediceman/actions "$d.new"
+        git -C "$d.new" checkout -q --detach "origin/${ACTIONS_REF:-{{ actions_ref }}}"
+        rm -rf "$d" && mv "$d.new" "$d"
+    elif git -C "$d" fetch -q origin "${ACTIONS_REF:-{{ actions_ref }}}"; then
+        git -C "$d" checkout -q --force --detach FETCH_HEAD && git -C "$d" clean -qfdx
+    else
+        echo "offline: using the cached actions at $(git -C "$d" rev-parse --short HEAD)" >&2
+    fi
+    echo "$d"
+
 lint:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -399,12 +546,13 @@ lint:
         done'
     shellcheck="{{ podman }} run --rm --security-opt label=disable -v $PWD:/src:ro -w /src
         docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
-    $shellcheck .test.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol
+    $shellcheck .test.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
+        sysexts/nvidia/usr/libexec/nvidia-cdi-generate
     $shellcheck -e SC2016,SC2154,SC2329 .checks-*.sh
 
 # Push this architecture's build as VERSION-COMMIT-ARCH
 push commit arch:
-    {{ podman }} push localhost/fedora-bootc:{{ version }} {{ image }}:{{ version }}-{{ commit }}-{{ arch }}
+    {{ podman }} push {{ TEST_IMAGE }} {{ image }}:{{ version }}-{{ commit }}-{{ arch }}
 
 # Join a commit's architectures, sign them with KEY & then move VERSION to them
 publish commit key:
@@ -423,3 +571,59 @@ publish commit key:
     skopeo --registries.d "$conf" copy --all --sign-by-sigstore-private-key "{{ key }}" --sign-passphrase-file "$conf/pass" \
         --sign-identity "{{ image }}:{{ version }}" "$staged" "$staged"
     skopeo copy --all "$staged" "docker://{{ image }}:{{ version }}"
+
+# Push the nvidia sysext RAW, unsigned, as an OCI artifact tagged with the commit
+# Push RAW as the commit's nvidia sysext, unsigned, for the publish job; only if every module in it is signed by
+# MOK_CERT_DER (base64), so a test key's layer from the cache is never published
+nvidia-push raw commit:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    raw=$(realpath -e -- "{{ raw }}") cert=$(mktemp)
+    trap 'rm -f -- "$cert"' EXIT
+    base64 -d <<< "${MOK_CERT_DER:?the module signing certificate}" > "$cert"
+    hex() { tr -d ":" | tr a-f A-F | sed "s/^0*//"; }
+    signer=$(openssl x509 -inform DER -in "$cert" -noout -subject -nameopt multiline | sed -n "s/^ *commonName *= *//p")
+    serial=$(openssl x509 -inform DER -in "$cert" -noout -serial | cut -d= -f2 | hex)
+    {{ podman }} run --rm --privileged --security-opt label=disable -v /dev:/dev -v "$raw:/nvidia.raw:ro" \
+        -e signer="$signer" -e serial="$serial" {{ TEST_IMAGE }} bash -euo pipefail -c '
+        hex() { tr -d ":" | tr a-f A-F | sed "s/^0*//"; }
+        mnt=$(mktemp -d)
+        systemd-dissect --image-policy="*" --mount --read-only /nvidia.raw "$mnt"
+        trap "systemd-dissect --umount $mnt" EXIT
+        n=0
+        for ko in "$mnt"/usr/lib/modules/*/extra/*/*.ko; do
+            [[ $(modinfo -F signer "$ko") == "$signer" && $(modinfo -F sig_key "$ko" | hex) == "$serial" ]] ||
+                { echo "$ko is not signed by the module signing key" >&2; exit 1; }
+            n=$((n + 1))
+        done
+        (( n > 0 ))'
+    artifact={{ sysexts }}/nvidia:{{ commit }}
+    {{ podman }} artifact rm "$artifact" 2> /dev/null || true
+    {{ podman }} artifact add "$artifact" "{{ raw }}"
+    {{ podman }} artifact push "$artifact"
+
+# Sign a commit's nvidia sysext with KEY, then tag it with its kernel & its version
+nvidia-publish commit key:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    repo={{ sysexts }}/nvidia
+    file=$(skopeo inspect --raw "docker://$repo:{{ commit }}" | jq -er '.layers[0].annotations["org.opencontainers.image.title"]')
+    [[ $file =~ ^nvidia-(.+)-x86-64\.raw$ ]] || { echo "unexpected file in the artifact: $file" >&2; exit 1; }
+    version=${BASH_REMATCH[1]} kver=${BASH_REMATCH[1]%-*}
+    conf=$(mktemp -d)
+    trap 'rm -rf "$conf"' EXIT
+    printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$repo" > "$conf/r.yaml"
+    : > "$conf/pass"
+    # Each tag is signed while still -staged, so neither ever points at anything unsigned. A version, the kernel & a
+    # hash of its sources, is published once & never moved; the kernel's tag follows the newest.
+    sign() {
+        skopeo --registries.d "$conf" copy --sign-by-sigstore-private-key "{{ key }}" --sign-passphrase-file "$conf/pass" \
+            --sign-identity "$repo:$2" "docker://$repo:$1" "docker://$repo:$2-staged"
+        skopeo --registries.d "$conf" copy "docker://$repo:$2-staged" "docker://$repo:$2"
+    }
+    if skopeo inspect --raw "docker://$repo:$version" > /dev/null 2>&1; then
+        echo "$version is published already: kept, & $kver moved to it"
+    else
+        sign "{{ commit }}" "$version"
+    fi
+    sign "$version" "$kver"

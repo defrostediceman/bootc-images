@@ -1,0 +1,12 @@
+# Load the chosen NVIDIA driver (the nvidia-gpu alias of /usr/lib/modprobe.d/nvidia-driver.conf)
+# when an NVIDIA display controller turns up. Merged in the initramfs, the modules are
+# there before udev's pass in the real root.
+ACTION=="add", SUBSYSTEM=="pci", ATTR{vendor}=="0x10de", ATTR{class}=="0x03*", RUN{builtin}+="kmod load nvidia-gpu"
+
+# nvdriver's device nodes, as its install.sh sets them, less its char/504:0 link for nvidia-rs-uvm:
+# that node is a misc device (uvm_node.c), so its numbers are 10:<dynamic> & udev already links them.
+KERNEL=="nvidia-rs-rmapi-ctl", MODE="0666", SYMLINK+="char/195:255"
+KERNEL=="nvidia-rs-modeset", MODE="0666", SYMLINK+="char/195:254"
+KERNEL=="nvidia-rs-rmapi-gpu[0-9]*", MODE="0666", SYMLINK+="char/195:%n"
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", DRIVERS=="nvidia_rs", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="drm", KERNEL=="renderD[0-9]*", DRIVERS=="nvidia_rs", MODE="0666", TAG+="uaccess"

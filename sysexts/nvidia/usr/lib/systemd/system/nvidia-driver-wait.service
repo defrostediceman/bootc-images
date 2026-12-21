@@ -1,0 +1,9 @@
+[Unit]
+Description=Wait for udev to load the NVIDIA driver before the display manager & GPU services
+After=systemd-udev-trigger.service
+Before=display-manager.service nvdriver-devnodes.service nvidia-cdi.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/udevadm settle --timeout=60

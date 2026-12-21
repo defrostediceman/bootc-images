@@ -1,0 +1,12 @@
+[Unit]
+Description=Write the NVIDIA CDI spec for the driver that loaded
+After=local-fs.target nvidia-driver-wait.service nvdriver-devnodes.service
+Before=systemd-user-sessions.service
+ConditionPathExists=/usr/bin/nvidia-ctk
+ConditionPathExists=|/sys/module/nvidia
+ConditionPathExists=|/sys/module/nvidia_rs
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/nvidia-cdi-generate

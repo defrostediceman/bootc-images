@@ -1,0 +1,12 @@
+[Unit]
+Description=Show nvdriver's device nodes under NVIDIA's names, for CUDA, NVML & containers
+After=nvidia-driver-wait.service
+Before=nvidia-cdi.service nvidia-persistenced.service display-manager.service systemd-user-sessions.service
+ConditionPathExists=/sys/module/nvidia_rs
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=/usr/bin/bash -c 'for _ in {1..60}; do [ -e /dev/nvidia-rs-rmapi-ctl ] && exit 0; sleep 1; done; exit 1'
+ExecStart=/usr/libexec/nvdriver-bind-dev-nodes --bind
+ExecStop=/usr/libexec/nvdriver-bind-dev-nodes --unbind
