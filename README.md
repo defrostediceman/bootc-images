@@ -8,6 +8,7 @@ Small [bootc](https://bootc-dev.github.io/bootc/) base images to build machines 
 | `ghcr.io/defrostediceman/fedora-bootc-workstation:45` | amd64, arm64 |
 | `ghcr.io/defrostediceman/fedora-bootc-sysext/nvidia:<kernel>` | amd64 |
 | `ghcr.io/defrostediceman/fedora-bootc-sysext/workstation:45-<arch>` | x86-64, arm64 |
+| `ghcr.io/defrostediceman/fedora-bootc-sysext/homebrew:45-<arch>` | x86-64, arm64 |
 
 ## Fedora
 
@@ -30,6 +31,7 @@ The minimal Fedora bootc system, changed in these ways:
 - `bootc-fetch-apply-updates.timer` works on composefs, where the stock one is always skipped. It is not enabled: turned on as it is, it updates and reboots an hour after boot and every eight
   hours. Give it your own schedule first.
 - SSH takes keys only.
+- Login shells also read `/usr/lib/profile.d/*.sh`, so a sysext, which cannot reach `/etc/profile.d`, can add to them.
 - Home directories under `/var/home` get the right SELinux labels.
 
 It has no users, passwords, SSH keys or registry logins. Add your own:
@@ -218,6 +220,32 @@ image = "ghcr.io/defrostediceman/fedora-bootc-sysext/workstation:45-x86-64"
 key = "/usr/share/pki/cosign.pub"
 ```
 
+### homebrew
+
+[Homebrew](https://brew.sh) for the base & the workstation, published as the workstation sysext is, as
+`homebrew:<hash>-<arch>` & `homebrew:45-<arch>`. It holds Homebrew 7.0.21 (commit `013bf00d`, pinned & checked in
+[its Containerfile](sysexts/homebrew/Containerfile)), with git & tar, which Homebrew needs & the base lacks. Formulae
+come from [stowah](https://github.com/defrostediceman/stowah), not from the sysext.
+
+- `homebrew-setup.service` clones Homebrew into `/home/linuxbrew/.linuxbrew` at the first boot with the sysext, &
+  never again: `brew update` keeps it current from then on, from GitHub.
+- The prefix belongs to `linuxbrew`, a system user from `sysusers.d`, with its directories from `tmpfiles.d`.
+  Homebrew lets only one user write its prefix: it runs with `umask go-w`, & git refuses a repository another user
+  owns. So stowah installs as `linuxbrew`, & everyone else uses what it installs.
+- Login shells find Homebrew's tools after the system's, from `/usr/lib/profile.d/homebrew.sh`, so none stands in for a
+  system command. Root's login shell does too, which `run0 --via-shell` gives. A plain `run0 TOOL` does not.
+- `stowah.service` runs after `homebrew-setup.service`.
+
+```toml
+[sysext.homebrew]
+image = "ghcr.io/defrostediceman/fedora-bootc-sysext/homebrew:45-x86-64"
+key = "/usr/share/pki/cosign.pub"
+
+[brew.tools]
+file = "/etc/Brewfile"
+user = "linuxbrew"
+```
+
 ## Signatures
 
 Images are signed with [cosign.pub](cosign.pub). To accept only signed ones, put this in `/etc/containers/policy.json`, under
@@ -251,6 +279,9 @@ sysexts.
 `just workstation-sysext` builds the workstation sysext for the built workstation, packs & signs it as `just nvidia`
 does, then merges it in a container of the workstation, which checks that it is refused without its certificate, that
 every program & library in it finds its libraries, & that Ghostty & Firefox Beta run.
+`just sysext-tree homebrew OUT` & `just sysext-pack homebrew OUT` build the homebrew sysext for the built image;
+`just homebrew-sysext-test RAW CERT` checks it in a container, & `just test-homebrew RAW CERT` boots the base with it in
+a VM, & has stowah install `hello` with it.
 
 `just nvidia` builds the nvidia sysext for the built image, packs & signs it with the
 [ext action](https://github.com/defrostediceman/actions)'s recipes (from `main`;

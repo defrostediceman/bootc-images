@@ -1,0 +1,13 @@
+#!/bin/bash
+# Clones the Homebrew in this sysext into its prefix, if it has none yet. From then on `brew update` keeps it current.
+set -euo pipefail
+prefix=/var/home/linuxbrew/.linuxbrew
+repo=$prefix/Homebrew
+[[ ! -e $repo/.git ]] || exit 0
+rm -rf "$repo.new"
+git clone -q --branch stable file:///usr/share/homebrew/brew.git "$repo.new"
+git -C "$repo.new" remote set-url origin https://github.com/Homebrew/brew
+mv "$repo.new" "$repo"
+mkdir -p "$prefix/bin"
+ln -sfn ../Homebrew/bin/brew "$prefix/bin/brew"
+echo "Homebrew $(git -C "$repo" describe --tags 2> /dev/null || git -C "$repo" rev-parse HEAD) is in $prefix"

@@ -116,6 +116,37 @@ jobs:
           RAW: ${{ steps.workstation-sysext.outputs.image }}
           CERT: ${{ steps.workstation-sysext.outputs.cert }}
         run: just workstation-sysext-test "$RAW" "$CERT"
+      # The homebrew sysext, for the built base: Homebrew & the git & tar it needs
+      - id: homebrew
+        run: |
+          just sysext-tree homebrew "$RUNNER_TEMP/homebrew"
+          echo "version=$(< "$RUNNER_TEMP/homebrew/version")" >> "$GITHUB_OUTPUT"
+          certs=(fedora/system-files/usr/lib/verity.d/*.crt)
+          echo "cert=${certs[0]}" >> "$GITHUB_OUTPUT"
+      - id: homebrew-sysext
+        uses: defrostediceman/actions/ext@main
+        with:
+          name: homebrew
+          version: ${{ steps.homebrew.outputs.version }}
+          tree: ${{ runner.temp }}/homebrew/tree
+          arch: ${{ matrix.arch == 'amd64' && 'x86-64' || 'arm64' }}
+          id: fedora
+          version-id: "45"
+          reload-manager: "true"
+          out: ${{ runner.temp }}/homebrew
+          key: ${{ secrets.EXT_SIGNING_KEY }}
+          cert: ${{ steps.homebrew.outputs.cert }}
+          test: ${{ env.CAN_SIGN_EXTENSIONS != 'true' }}
+      - env:
+          RAW: ${{ steps.homebrew-sysext.outputs.image }}
+          CERT: ${{ steps.homebrew-sysext.outputs.cert }}
+        run: just homebrew-sysext-test "$RAW" "$CERT"
+      # merged at boot on the base, it puts Homebrew in place, & stowah installs a formula with it
+      - if: matrix.arch == 'amd64'
+        env:
+          RAW: ${{ steps.homebrew-sysext.outputs.image }}
+          CERT: ${{ steps.homebrew-sysext.outputs.cert }}
+        run: just test-homebrew "$RAW" "$CERT"
       # the workstation boots, & the nvidia sysext of the base's kernel & the workstation sysext merge on it
       - if: matrix.arch == 'amd64'
         env:
@@ -141,6 +172,10 @@ jobs:
       - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_EXTENSIONS == 'true'
         env:
           RAW: ${{ steps.workstation-sysext.outputs.image }}
+        run: just sysext-push "$RAW" "$GITHUB_SHA"
+      - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_EXTENSIONS == 'true'
+        env:
+          RAW: ${{ steps.homebrew-sysext.outputs.image }}
         run: just sysext-push "$RAW" "$GITHUB_SHA"
   publish:
     needs: [lint, build]
@@ -168,6 +203,7 @@ jobs:
           else
               echo "::warning::the nvidia sysext is not published: MOK_PRIVATE_KEY, MOK_CERT_DER or EXT_SIGNING_KEY is not set"
           fi
-          # & the workstation sysext, so a workstation never updates to one whose sysext is missing
+          # & the sysexts of packages, so a machine never updates to an image whose sysexts are missing
           just sysext-publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"
+          just sysext-publish homebrew "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just publish "$GITHUB_SHA" "$RUNNER_TEMP/key"

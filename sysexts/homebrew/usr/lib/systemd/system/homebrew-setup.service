@@ -1,0 +1,13 @@
+[Unit]
+Description=Put Homebrew in /home/linuxbrew the first time
+ConditionPathExists=!/var/home/linuxbrew/.linuxbrew/Homebrew/.git
+After=systemd-tmpfiles-setup.service
+Before=stowah.service
+
+[Service]
+Type=oneshot
+User=linuxbrew
+ExecStart=/usr/libexec/homebrew-setup
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,42 @@
+# The tree of the homebrew sysext, for the base BASE: git & tar, which Homebrew needs & the base lacks, & Homebrew at a
+# pinned commit, which homebrew-setup clones into /home/linuxbrew/.linuxbrew the first time. Homebrew updates itself
+# from there.
+ARG BASE=localhost/fedora-bootc:45
+
+FROM ${BASE} AS build
+ARG BREW_VERSION=7.0.21
+ARG BREW_COMMIT=013bf00d550d9645bbbb3bc62071157d5069ec9f
+
+RUN <<'EOF'
+set -euo pipefail
+rpm -qa | sort > /tmp/before
+dnf -y install --setopt=install_weak_deps=False git-core tar
+removed=$(rpm -qa | sort | comm -23 /tmp/before -)
+[ -z "$removed" ] || { echo "the packages upgrade or remove the base's, which a sysext cannot: $removed" >&2; exit 1; }
+rpm -qa | sort | comm -13 /tmp/before - > /tmp/added
+
+repo=/tree/usr/share/homebrew/brew.git
+git clone -q --bare --depth 1 --branch "$BREW_VERSION" https://github.com/Homebrew/brew "$repo"
+[ "$(git -C "$repo" rev-parse "refs/tags/$BREW_VERSION^{commit}")" = "$BREW_COMMIT" ] ||
+    { echo "Homebrew $BREW_VERSION is not $BREW_COMMIT" >&2; exit 1; }
+git -C "$repo" branch stable "$BREW_COMMIT"
+git -C "$repo" symbolic-ref HEAD refs/heads/stable
+git -C "$repo" fsck --no-progress
+rm -rf "$repo/hooks" "$repo/logs"
+EOF
+
+RUN <<'EOF'
+set -euo pipefail
+rpm -q --qf '[%{FILEFLAGS:fflags}\t%{FILENAMES}\n]' $(< /tmp/added) | awk -F'\t' '$1 !~ /g/ { print $2 }' | sort -u > /tmp/files
+etc=$(grep '^/etc/' /tmp/files || true)
+[ -z "$etc" ] || echo "left out, as a sysext merges /usr only: $etc"
+grep -E '^/(usr|opt)/' /tmp/files | grep -v '^/usr/lib/\.build-id' | sed 's|^/||' > /tmp/ship
+tar -C / --no-recursion -cf - -T /tmp/ship | tar -C /tree -xf -
+rpm -q --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n' $(< /tmp/added) | sort > /packages
+test -x /tree/usr/bin/git -a -x /tree/usr/bin/tar
+EOF
+
+FROM scratch
+COPY --from=build /tree/usr /usr
+COPY --from=build /packages /packages
+COPY sysexts/homebrew/usr /usr
