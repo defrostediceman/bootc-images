@@ -38,6 +38,10 @@ jobs:
     steps:
       - uses: defrostediceman/actions/checkout@main
       - uses: defrostediceman/actions/setup-just@main
+      # Ubuntu's own podman is too old for heredocs in a Containerfile.
+      - uses: defrostediceman/actions/setup-podman@main
+        with:
+          version: "6"
       - run: just build
       # The arm64 runners have no KVM.
       - if: matrix.arch == 'amd64'
