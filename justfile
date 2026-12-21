@@ -785,7 +785,9 @@ workstation-sysext-test raw cert:
             fail "it is not for every Fedora 45 kernel: $(tr "\n" " " < "$rel")"
         missing=$(systemd-dissect --image-policy="*" --list /ext.raw | sed "s|^/||" | grep -E "^(usr|opt)/" | while read -r f; do
             [[ -f /$f && ! -L /$f && $(head -c4 "/$f" | od -An -c | tr -d " ") == 177ELF ]] || continue
-            ldd "/$f" 2> /dev/null | sed -n "s|^\t*\(.*\) => not found|/$f: \1|p"
+            # a program'"'"'s own libraries, in its directory under /usr/lib, are found there
+            app=$(sed -nE "s|^(usr/lib(64)?/[^/]+)/.+|/\1|p" <<< "$f")
+            LD_LIBRARY_PATH=$app ldd "/$f" 2> /dev/null | sed -n "s|^\t*\(.*\) => not found|/$f: \1|p"
         done)
         [[ -z $missing ]] || fail "libraries not found: $missing"
         [[ $(ghostty --version | head -1) == Ghostty\ * ]] || fail "ghostty does not run"
