@@ -417,7 +417,8 @@ workstation-check:
     set -euo pipefail
     same() {
         {{ podman }} run --rm "$1" bash -c 'shopt -s nullglob; ls /usr/lib/modules; rpm -qa "kernel*" | sort
-            sha256sum /usr/lib/modules/*/modules.* /usr/lib/os-release /usr/lib/systemd/{sysext,confext}.conf.d/* /usr/lib/verity.d/*'
+            find /usr/lib/modules -type f ! -name initramfs.img -print0 | sort -z | xargs -0 sha256sum
+            sha256sum /usr/lib/os-release /usr/lib/systemd/{sysext,confext}.conf.d/* /usr/lib/verity.d/*'
     }
     initrd() {
         {{ podman }} run --rm "$1" bash -c 'lsinitrd /usr/lib/modules/*/initramfs.img' | awk '/^[-dlcbps][-rwxsStT]{9} / { print $9 }' | sort -u

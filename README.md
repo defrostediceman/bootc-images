@@ -51,19 +51,21 @@ The Fedora image with a minimal GNOME, built on it & published with it. It has n
 Files. They come from Flatpak or sysexts.
 
 - GDM starts GNOME Shell, & the machine boots to `graphical.target`. GNOME Settings is there for displays, Wi-Fi & sound.
-- NetworkManager replaces networkd, which is disabled with its sockets, as GNOME's network settings need it. resolved
-  still resolves, with the DNS servers NetworkManager gives it.
+- NetworkManager replaces networkd, which is masked with its sockets, as GNOME's network settings need it. resolved
+  still resolves, with the DNS servers NetworkManager gives it. Connections made on the machine, such as Wi-Fi, are kept
+  in `/var/lib/NetworkManager/system-connections`, not in `/etc`, where a confext's mutable layer would take them.
+- UPower & power-profiles-daemon for the battery & power modes, & BlueZ for Bluetooth.
 - PipeWire & WirePlumber, with PipeWire's PulseAudio server, which GNOME's sound settings use.
 - Flatpak, with Flathub as a system remote, from `/usr/share/flatpak/remotes.d`.
 - Adwaita Sans, GNOME's interface font, & Noto Sans.
-- Packages are installed without their weak dependencies. Fedora's GNOME still needs WebKitGTK (for online accounts &
+- Packages are installed without their weak dependencies, & none of the base's is changed, which the build checks. Fedora's GNOME still needs WebKitGTK (for online accounts &
   the shell's portal login), Evolution Data Server & Samba's client libraries.
 - Its kernel, modules, `os-release` & extension policy are the base's, which the build & the tests check, so the
   base's sysexts, such as [nvidia](#nvidia), merge on it too. Its initramfs is rebuilt: it holds all the base's does,
   & Intel's graphics drivers (i915 & xe) with their GuC, HuC & DMC firmware, as they start there.
 - Firmware for laptops, from Fedora's split packages: Intel graphics, Wi-Fi (`iwlwifi`, both firmware APIs), Bluetooth,
   audio (SOF, AVS, Cirrus amplifiers & ALSA's UCM profiles), camera (IVSC) & NPU, Realtek, the rest of `linux-firmware`,
-  the Wi-Fi regulatory database & CPU microcode (early, in the initramfs). BlueZ runs Bluetooth. NVIDIA's GSP firmware
+  the Wi-Fi regulatory database & CPU microcode (early, in the initramfs). NVIDIA's GSP firmware
   comes with the [nvidia](#nvidia) sysext. AMD, Qualcomm, MediaTek, Broadcom & Atheros firmware is left out.
 
 ```dockerfile

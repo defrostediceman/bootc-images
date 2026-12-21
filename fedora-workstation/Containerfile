@@ -9,7 +9,7 @@ RUN <<'EOF'
 set -euo pipefail
 kver=$(ls /usr/lib/modules)
 kernel=$(rpm -qa 'kernel*' | sort)
-sums=$(sha256sum "/usr/lib/modules/$kver"/modules.* /usr/lib/os-release)
+sums=$(find "/usr/lib/modules/$kver" -type f ! -name initramfs.img -print0 | sort -z | xargs -0 sha256sum; sha256sum /usr/lib/os-release)
 files() { lsinitrd "$1" | awk '/^[-dlcbps][-rwxsStT]{9} / { print $9 }' | sort -u; }
 files "/usr/lib/modules/$kver/initramfs.img" > /tmp/initrd-base
 rpm -qa | sort > /tmp/before
@@ -20,14 +20,15 @@ case $(uname -m) in
 esac
 dnf -y install --setopt=install_weak_deps=False \
     adwaita-sans-fonts flatpak gdm gnome-control-center gnome-shell NetworkManager NetworkManager-wifi \
-    pipewire-pulseaudio \
+    pipewire-pulseaudio power-profiles-daemon upower \
     alsa-sof-firmware alsa-ucm amd-ucode-firmware bluez cirrus-audio-firmware intel-audio-firmware intel-gpu-firmware \
     intel-npu-firmware intel-vsc-firmware iwlbluetooth-firmware iwlwifi-mld-firmware iwlwifi-mvm-firmware linux-firmware \
     realtek-firmware wireless-regdb $ucode
 dnf clean all
 
 [ "$(ls /usr/lib/modules)" = "$kver" ] && [ "$(rpm -qa 'kernel*' | sort)" = "$kernel" ] || { echo "the kernel is not the base's" >&2; exit 1; }
-sha256sum -c --quiet <<< "$sums" || { echo "the modules or os-release are not the base's" >&2; exit 1; }
+sha256sum -c --quiet <<< "$sums" || { echo "the kernel, its modules or os-release are not the base's" >&2; exit 1; }
+rpm -qa | sort | comm -23 /tmp/before - | grep . && { echo "base packages were removed or changed, above" >&2; exit 1; }
 du -sh "/usr/lib/modules/$kver/initramfs.img"
 dracut --force --no-hostonly --kver "$kver" "/usr/lib/modules/$kver/initramfs.img"
 du -sh "/usr/lib/modules/$kver/initramfs.img" /usr/lib/firmware
@@ -56,8 +57,10 @@ while read -r _ path _ user group _; do
     done
 done < /usr/lib/tmpfiles.d/workstation-var.conf
 
-systemctl disable systemd-networkd.service systemd-networkd-wait-online.service systemd-networkd-resolve-hook.socket \
-    systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket
+networkd=(systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service systemd-networkd-resolve-hook.socket
+    systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket)
+systemctl disable "${networkd[@]}"
+systemctl mask "${networkd[@]}"
 systemctl enable NetworkManager.service NetworkManager-wait-online.service gdm.service bluetooth.service
 systemctl set-default graphical.target
 rm -rf /run/dnf /run/mdadm /run/samba /run/selinux-policy /tmp/* /var/log/* /var/cache/* /var/lib/*
@@ -67,10 +70,13 @@ RUN <<'EOF'
 set -euo pipefail
 matchpathcon /var/home/a | grep -q ':user_home_dir_t:'
 grep -qx 'dns=systemd-resolved' /usr/lib/NetworkManager/conf.d/50-resolved.conf
+matchpathcon /var/lib/extensions.mutable/etc/shadow | grep -q ':shadow_t:'
+grep -qx 'path=/var/lib/NetworkManager/system-connections' /usr/lib/NetworkManager/conf.d/60-keyfile.conf
 for u in systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service systemd-networkd-resolve-hook.socket \
     systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket; do
-    if systemctl -q is-enabled "$u" 2> /dev/null; then echo "$u is enabled" >&2; exit 1; fi
+    [ "$(systemctl is-enabled "$u" 2> /dev/null)" = masked ] || { echo "$u is not masked" >&2; exit 1; }
 done
+rpm -q bluez power-profiles-daemon upower > /dev/null
 systemctl -q is-enabled NetworkManager.service gdm.service bluetooth.service
 fw=/usr/lib/firmware
 ls $fw/intel/iwlwifi/iwlwifi-gl-c0-fm-c0-*.ucode.xz $fw/intel/iwlwifi/iwlwifi-so-a0-gf-a0-*.ucode.xz $fw/intel/ibt-0291-0291.sfi.xz \
