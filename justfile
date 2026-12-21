@@ -93,16 +93,6 @@ test:
     check "one port online is enough" bash -c 'systemctl show -P ExecStart systemd-networkd-wait-online | grep -q -- --any && systemctl start systemd-networkd-wait-online'
     check "the merge in the initramfs needs the labelled folder" bash -c 'grep -q ConditionPathIsDirectory /usr/lib/systemd/system/systemd-confext-sysroot.service.d/10-bootc.conf && lsinitrd "/usr/lib/modules/$(uname -r)/initramfs.img" | grep -q systemd-confext-sysroot.service.d/10-bootc.conf'
 
-    tree=$(mktemp -d /var/tmp/probe.XXXX) c=$tree/etc
-    mkdir -p "$c"/{extension-release.d,sysusers.d,systemd/system/multi-user.target.wants}
-    echo ID=_any > "$c"/extension-release.d/extension-release.probe
-    echo probe-host > "$c"/hostname
-    echo 'u probe - "Probe"' > "$c"/sysusers.d/probe.conf
-    printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/id probe\n' > "$c"/systemd/system/probe.service
-    ln -s ../probe.service "$c"/systemd/system/multi-user.target.wants/
-    chcon -R -t etc_t "$tree" && chcon -R -t systemd_unit_file_t "$c"/systemd/system
-    mke2fs -q -t ext4 -d "$tree" /var/tmp/probe.raw 8M
-    mkdir -p /var/lib/confexts && ln -s /var/tmp/probe.raw /var/lib/confexts/
     EOF
 
     read -r -d '' with_secure_boot << 'EOF' || true
@@ -149,11 +139,53 @@ test:
     check "stowah is ready, & idle without a config" bash -c 'stowah version && systemctl is-enabled stowah.timer && [ "$(systemctl show -P ConditionResult stowah)" = no ]'
     EOF
 
+    read -r -d '' with_signed_extensions << 'EOF' || true
+    check "the confext is signed for a trusted certificate" bash -c 'systemd-dissect /var/lib/confexts/probe.raw | grep -E "^ *ro root .* signed "'
+    check "its units are labelled" label /etc/systemd/system/probe.service systemd_unit_file_t
+    check "a signed sysext merged in the initramfs" bash -c '[ "$(probe-ext)" = probe-ext-ok ] && journalctl -b -o cat -u systemd-sysext-sysroot.service | grep -q probe-ext'
+    check "its files are labelled" label /usr/bin/probe-ext bin_t
+    check "a sysext of this kernel's level merged" test -e /usr/share/ext-test/level-ok
+    check "one of another kernel's did not" test ! -e /usr/share/ext-test/level-bad
+    check "one of this VERSION_ID still merges" test -e /usr/share/ext-test/vid
+    refused() {
+        local kind=$1 file=$2 marker=$3 rc=0
+        install -D -m 0644 "/var/tmp/ext/$file" "/run/${kind}s/$file"
+        "systemd-$kind" refresh > /tmp/refresh 2>&1 || rc=$?
+        echo "note systemd-$kind refresh with $file: exit $rc: $(tail -n 1 /tmp/refresh)" >> /tmp/notes
+        rm -f "/run/${kind}s/$file"
+        [[ ! -e $marker ]] || return 1
+        "systemd-$kind" refresh > /dev/null 2>&1
+    }
+    for f in bad-unsigned bad-other bad-plain; do
+        check "a sysext $f is refused" refused sysext "$f.raw" "/usr/share/ext-test/$f"
+    done
+    check "a confext signed for another certificate is refused" refused confext bad-conf.raw /etc/bad-conf
+    check "the good ones merge again" bash -c '[ "$(probe-ext)" = probe-ext-ok ] && [ "$(hostnamectl hostname)" = probe-host ]'
+    check "a certificate in /run/verity.d is trusted too" bash -c 'install -D -m 0644 /var/tmp/ext/ext-two.crt /run/verity.d/two.crt && install -m 0644 /var/tmp/ext/bad-conf.raw /run/confexts/ && systemd-confext refresh && test -e /etc/bad-conf; rc=$?; rm -f /run/confexts/bad-conf.raw /run/verity.d/two.crt; systemd-confext refresh; exit $rc'
+    anyarch() {
+        install -D -m 0644 /var/tmp/ext/anyarch.raw /run/extensions/anyarch.raw
+        systemd-sysext refresh > /dev/null 2>&1 || true
+        if [[ -e /usr/share/ext-test/anyarch ]]; then echo "note an image typed for arm64 merges here" >> /tmp/notes; else echo "note an image typed for arm64 does not merge here" >> /tmp/notes; fi
+        rm -f /run/extensions/anyarch.raw
+        systemd-sysext refresh > /dev/null 2>&1
+    }
+    check "an image typed for another architecture: noted" anyarch
+    cat /tmp/notes
+    install -m 0644 /var/tmp/ext/bad-conf.raw /var/lib/confexts/bad-conf.raw
+    EOF
+
+    read -r -d '' after_bad_confext << 'EOF' || true
+    check "a confext refused in the initramfs stops every confext: /etc is plain" bash -c '[ "$(hostnamectl hostname)" != probe-host ] && ! id probe'
+    check "but sysexts merge, skipping any refused" bash -c '[ "$(probe-ext)" = probe-ext-ok ]'
+    check "and the refused one is not there" test ! -e /etc/bad-conf
+    EOF
+
     image=$TEST_IMAGE port=${PORT:-2222}
     work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" boot.XXXXXX)
     vm=
     cleanup() {
         [[ -z $vm ]] || kill "$vm" 2> /dev/null || true
+        sudo podman rmi -f "${TEST_IMAGE%:*}-signed-test:${TEST_IMAGE##*:}" > /dev/null 2>&1 || true
         sudo rm -rf "${work:?}"
     }
     trap cleanup EXIT
@@ -172,13 +204,77 @@ test:
     tools=localhost/bootc-images-test
     sudo podman build -q -t "$tools" - > /dev/null << 'EOT'
     FROM quay.io/fedora/fedora:45
-    RUN dnf -y install --setopt=install_weak_deps=False python3-virt-firmware qemu-img
+    RUN dnf -y install --setopt=install_weak_deps=False python3-virt-firmware qemu-img \
+        systemd-repart cryptsetup-libs erofs-utils openssl selinux-policy-targeted
     EOT
     sudo podman run --rm "$image" cat /usr/share/secure-boot/fedora-systemd-boot.der > "$work/fedora.der"
+
+    # Extensions signed for a certificate made for the test (one), for another (two), unsigned & with no verity
+    kver=$(sudo podman run --rm "$image" ls /usr/lib/modules)
+    sudo podman run --rm --security-opt label=disable -v "$work:/work" -e KVER="$kver" "$tools" bash -euo pipefail -c '
+        cd /work
+        mkdir ext trees
+        for k in one two; do
+            openssl req -quiet -new -x509 -newkey rsa:2048 -nodes -keyout "ext-$k.key" -out "ext/ext-$k.crt" -days 1 \
+                -subj "/CN=test extensions $k" 2> /dev/null
+        done
+        fc=/etc/selinux/targeted/contexts/files/file_contexts
+        # mk NAME KIND SIGNER|unsigned|plain ARCH: trees/NAME as ext/NAME.raw
+        mk() {
+            local name=$1 kind=$2 sign=$3 arch=$4 top=usr d args=()
+            [[ $kind == sysext ]] || top=etc
+            if [[ $sign == plain ]]; then mkfs.erofs --quiet --file-contexts="$fc" "ext/$name.raw" "trees/$name"; return; fi
+            d=$(mktemp -d)
+            printf "%s\n" "[Partition]" "Type=root" "Format=erofs" "CopyFiles=/$top/" "Verity=data" "VerityMatchKey=root" "Minimize=best" > "$d/10.conf"
+            printf "%s\n" "[Partition]" "Type=root-verity" "Verity=hash" "VerityMatchKey=root" "Minimize=best" > "$d/20.conf"
+            if [[ $sign != unsigned ]]; then
+                printf "%s\n" "[Partition]" "Type=root-verity-sig" "Verity=signature" "VerityMatchKey=root" > "$d/30.conf"
+                args=(--private-key="ext-$sign.key" --certificate="ext/ext-$sign.crt")
+            fi
+            SYSTEMD_REPART_MKFS_OPTIONS_EROFS="--file-contexts=$fc" systemd-repart --empty=create --size=auto --dry-run=no \
+                --offline=yes --root="trees/$name" --definitions="$d" --architecture="$arch" "${args[@]}" "ext/$name.raw" > /dev/null 2>&1
+        }
+        sx() {
+            local name=$1 t=trees/$1
+            shift
+            mkdir -p "$t/usr/lib/extension-release.d" "$t/usr/share/ext-test"
+            printf "%s\n" "$@" SYSEXT_SCOPE=system > "$t/usr/lib/extension-release.d/extension-release.$name"
+            echo "$name" > "$t/usr/share/ext-test/$name"
+        }
+        sx probe-ext ID=_any
+        install -D -m 0755 /dev/stdin trees/probe-ext/usr/bin/probe-ext <<< $'"'"'#!/bin/sh\necho probe-ext-ok'"'"'
+        sx level-ok ID=fedora "SYSEXT_LEVEL=$KVER"
+        sx level-bad ID=fedora SYSEXT_LEVEL=0.0
+        sx vid ID=fedora VERSION_ID=45
+        for b in bad-unsigned bad-other bad-plain anyarch; do sx "$b" ID=_any; done
+        mk probe-ext sysext one x86-64; mk level-ok sysext one x86-64; mk level-bad sysext one x86-64; mk vid sysext one x86-64
+        mk bad-unsigned sysext unsigned x86-64; mk bad-other sysext two x86-64; mk bad-plain sysext plain x86-64
+        mk anyarch sysext one arm64
+        c=trees/probe/etc
+        mkdir -p "$c"/{extension-release.d,sysusers.d,systemd/system/multi-user.target.wants}
+        echo ID=_any > "$c"/extension-release.d/extension-release.probe
+        echo probe-host > "$c"/hostname
+        echo '"'"'u probe - "Probe"'"'"' > "$c"/sysusers.d/probe.conf
+        printf "[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/id probe\n" > "$c"/systemd/system/probe.service
+        ln -s ../probe.service "$c"/systemd/system/multi-user.target.wants/
+        mk probe confext one x86-64
+        mkdir -p trees/bad-conf/etc/extension-release.d
+        echo ID=_any > trees/bad-conf/etc/extension-release.d/extension-release.bad-conf
+        echo bad > trees/bad-conf/etc/bad-conf
+        mk bad-conf confext two x86-64
+        ls ext'
+    sudo chown -R "$(id -u)" "$work/ext"
+    # The image, trusting certificate one, in the initramfs too, as a machine's image adds its own
+    tested=${TEST_IMAGE%:*}-signed-test:${TEST_IMAGE##*:}
+    mkdir "$work/derived" && cp "$work/ext/ext-one.crt" "$work/derived/"
+    printf '%s\n' "FROM $image" "COPY ext-one.crt /usr/lib/verity.d/test.crt" "RUN <<'X'" "set -euo pipefail" \
+        'kver=$(ls /usr/lib/modules)' 'dracut --force --no-hostonly --kver "$kver" "/usr/lib/modules/$kver/initramfs.img"' \
+        'lsinitrd "/usr/lib/modules/$kver/initramfs.img" > /tmp/initrd' 'grep -q " usr/lib/verity.d/test.crt$" /tmp/initrd' X > "$work/derived/Containerfile"
+    sudo podman build -q --cap-add=all --device /dev/fuse --security-opt label=disable -t "$tested" "$work/derived" > /dev/null
     ssh-keygen -q -t ed25519 -N '' -f "$work/key"
     truncate -s 10G "$work/disk.raw"
     sudo podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
-        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "$image" \
+        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "$tested" \
         bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check \
         --root-ssh-authorized-keys /work/key.pub --karg console=ttyS0,115200n8 --via-loopback /work/disk.raw
     sudo chown "$(id -u)" "$work/disk.raw"
@@ -233,15 +329,20 @@ test:
     start off
     up
     checks "$on_first_boot"
+    run 'mkdir -p /var/tmp/ext /var/lib/confexts /var/lib/extensions'
+    for f in "$work"/ext/*; do run "cat > /var/tmp/ext/${f##*/}" < "$f"; done
+    run 'cp /var/tmp/ext/probe.raw /var/lib/confexts/ && cp /var/tmp/ext/{probe-ext,level-ok,level-bad,vid}.raw /var/lib/extensions/'
     run systemctl poweroff || true
     wait "$vm"
     start on
     up
     checks "$with_secure_boot"
     checks "$with_confext"
+    checks "$with_signed_extensions"
     run 'head -c 1M /dev/urandom > /var/lib/confexts/broken.raw'
     reboot
-    echo "ok   boots with a broken confext"
+    echo "ok   boots with a broken confext & one signed for another certificate"
+    checks "$after_bad_confext"
 
 lint:
     #!/usr/bin/env bash
@@ -250,7 +351,7 @@ lint:
     {{ just_executable() }} --show test | sed '1,/^test:$/d; s/^    //' > .test.sh
     # The checks run on the machine, so lint each as the script it becomes there.
     bash -c "$(sed '/^image=/,$d' .test.sh)"'
-        for v in on_first_boot with_secure_boot with_confext; do
+        for v in on_first_boot with_secure_boot with_confext with_signed_extensions after_bad_confext; do
             printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
         done'
     shellcheck="{{ podman }} run --rm --security-opt label=disable -v $PWD:/src:ro -w /src

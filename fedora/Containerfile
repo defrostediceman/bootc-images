@@ -92,6 +92,25 @@ matchpathcon /var/lib/extensions.mutable/etc | grep -q ':etc_t:'
 matchpathcon /var/lib/extensions.mutable/etc/shadow | grep -q ':shadow_t:'
 EOF
 
+# Only signed extensions merge, by the certificates in /usr/lib/verity.d, in the initramfs too. A sysext whose
+# SYSEXT_LEVEL is a kernel's version merges only on that kernel.
+RUN <<'EOF'
+set -euo pipefail
+kver=$(ls /usr/lib/modules)
+if grep -q '^SYSEXT_LEVEL=' /usr/lib/os-release; then echo 'os-release has a SYSEXT_LEVEL already' >&2; exit 1; fi
+echo "SYSEXT_LEVEL=$kver" >> /usr/lib/os-release
+
+initrd=$(lsinitrd "/usr/lib/modules/$kver/initramfs.img")
+for f in usr/lib/systemd/sysext.conf.d/60-signed.conf usr/lib/systemd/confext.conf.d/60-signed.conf; do
+    grep -q " $f$" <<< "$initrd"
+done
+for c in /usr/lib/verity.d/*.crt; do
+    [[ -e $c ]] || continue
+    grep -q -- '-----BEGIN CERTIFICATE-----' "$c"
+    grep -q " ${c#/}$" <<< "$initrd"
+done
+EOF
+
 RUN bootc container lint --fatal-warnings
 
 LABEL containers.bootc=1
