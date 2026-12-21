@@ -1,5 +1,5 @@
 # Minimal Fedora bootc, booting through shim & systemd-boot instead of GRUB & bootupd.
-FROM quay.io/fedora/fedora-bootc:45@sha256:123ba25fbe86f4936a5a4d62766aaaabf24588275c98f2ba45070da790206786 AS builder
+FROM quay.io/fedora/fedora-bootc:45@sha256:ff2d28f313020e85ccededc1f601a5350a18ab319c9f535d59af06490584c633 AS builder
 
 RUN <<'EOF'
 set -euo pipefail
