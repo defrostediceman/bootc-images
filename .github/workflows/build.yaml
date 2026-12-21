@@ -46,6 +46,8 @@ jobs:
           version: "6"
       # Only a pull request may build with no certificate for extensions: what is published needs one
       - run: just build ${{ github.event_name == 'pull_request' && '--build-arg EXTENSION_CERTS=optional' || '' }}
+      - run: just build-workstation
+      - run: just workstation-check
       # The arm64 runners have no KVM.
       - if: matrix.arch == 'amd64'
         run: |
@@ -89,6 +91,12 @@ jobs:
           RAW: ${{ steps.sysext.outputs.image }}
           CERT: ${{ steps.sysext.outputs.cert }}
         run: just nvidia-test "$RAW" "$CERT"
+      # the workstation boots, & the nvidia sysext of the base's kernel merges on it
+      - if: matrix.arch == 'amd64'
+        env:
+          RAW: ${{ steps.sysext.outputs.image }}
+          CERT: ${{ steps.sysext.outputs.cert }}
+        run: just test-workstation "$RAW" "$CERT"
       # Nothing is pushed until it can be signed.
       - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true'
         env:

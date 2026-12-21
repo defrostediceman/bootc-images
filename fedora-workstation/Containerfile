@@ -1,0 +1,57 @@
+# The Fedora base with a minimal GNOME: GDM, the shell & Settings, NetworkManager, PipeWire & Flatpak. No applications:
+# they come from Flatpak or sysexts. The kernel & initramfs stay the base's, so its sysexts merge here too.
+ARG BASE=localhost/fedora-bootc:45
+FROM ${BASE}
+
+COPY system-files/ /
+
+RUN <<'EOF'
+set -euo pipefail
+kver=$(ls /usr/lib/modules)
+kernel=$(rpm -q kernel-core)
+sums=$(sha256sum "/usr/lib/modules/$kver/initramfs.img" /usr/lib/os-release)
+rpm -qa | sort > /tmp/before
+
+dnf -y install --setopt=install_weak_deps=False \
+    adwaita-sans-fonts flatpak gdm gnome-control-center gnome-shell NetworkManager NetworkManager-wifi \
+    pipewire-pulseaudio
+dnf clean all
+
+[ "$(ls /usr/lib/modules)" = "$kver" ] && [ "$(rpm -q kernel-core)" = "$kernel" ] || { echo "the kernel is not the base's" >&2; exit 1; }
+sha256sum -c --quiet <<< "$sums" || { echo "the initramfs or os-release is not the base's" >&2; exit 1; }
+for p in nautilus ptyxis gnome-terminal gnome-console firefox epiphany gnome-text-editor gnome-software libreoffice-core; do
+    if rpm -q --quiet "$p"; then echo "$p is an application: it comes from Flatpak or a sysext" >&2; exit 1; fi
+done
+
+rpm -qa | sort | comm -13 /tmp/before - > /tmp/added
+systemd-tmpfiles --cat-config | awk '$1 !~ /^#/ { print $2 }' | sort -u > /tmp/covered
+rpm -q --qf '[%{FILENAMES}\t%{FILEMODES:octal}\t%{FILEUSERNAME}\t%{FILEGROUPNAME}\n]' $(< /tmp/added) |
+    awk -F'\t' '$1 ~ /^\/var\// && $2 ~ /^40[0-7]{3}$/ { printf "d %s %s %s %s -\n", $1, substr($2, length($2) - 3), $3, $4 }' |
+    sort -u -k2,2 | awk 'NR == FNR { c[$1]; next } !($2 in c)' /tmp/covered - > /usr/lib/tmpfiles.d/workstation-var.conf
+sysusers=$(systemd-sysusers --cat-config)
+while read -r _ path _ user group _; do
+    for n in "$user" "$group"; do
+        [ "$n" = root ] || grep -qE "^[ug]!? +$n " <<< "$sysusers" || { echo "$path: $n has no sysusers.d entry" >&2; exit 1; }
+    done
+done < /usr/lib/tmpfiles.d/workstation-var.conf
+
+systemctl disable systemd-networkd.service systemd-networkd-wait-online.service systemd-networkd-resolve-hook.socket \
+    systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket
+systemctl enable NetworkManager.service NetworkManager-wait-online.service gdm.service
+systemctl set-default graphical.target
+rm -rf /run/dnf /var/log/* /var/cache/* /var/lib/*
+EOF
+
+RUN <<'EOF'
+set -euo pipefail
+matchpathcon /var/home/a | grep -q ':user_home_dir_t:'
+grep -qx 'dns=systemd-resolved' /usr/lib/NetworkManager/conf.d/50-resolved.conf
+for u in systemd-networkd.service systemd-networkd-wait-online.service systemd-networkd-resolve-hook.socket \
+    systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket; do
+    if systemctl -q is-enabled "$u" 2> /dev/null; then echo "$u is enabled" >&2; exit 1; fi
+done
+systemctl -q is-enabled NetworkManager.service gdm.service
+[ "$(systemctl get-default)" = graphical.target ]
+EOF
+
+RUN bootc container lint --fatal-warnings

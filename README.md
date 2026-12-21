@@ -5,6 +5,7 @@ Small [bootc](https://bootc-dev.github.io/bootc/) base images to build machines 
 | Image | Architectures |
 |---|---|
 | `ghcr.io/defrostediceman/fedora-bootc:45` | amd64, arm64 |
+| `ghcr.io/defrostediceman/fedora-bootc-workstation:45` | amd64, arm64 |
 | `ghcr.io/defrostediceman/fedora-bootc-sysext/nvidia:<kernel>` | amd64 |
 
 ## Fedora
@@ -42,6 +43,27 @@ Install it with the composefs backend:
 
 ```sh
 bootc install to-disk --composefs-backend --generic-image /dev/DISK
+```
+
+## Workstation
+
+The Fedora image with a minimal GNOME, built on it & published with it. It has no applications: no terminal, browser or
+Files. They come from Flatpak or sysexts.
+
+- GDM starts GNOME Shell, & the machine boots to `graphical.target`. GNOME Settings is there for displays, Wi-Fi & sound.
+- NetworkManager replaces networkd, which is disabled with its sockets, as GNOME's network settings need it. resolved
+  still resolves, with the DNS servers NetworkManager gives it.
+- PipeWire & WirePlumber, with PipeWire's PulseAudio server, which GNOME's sound settings use.
+- Flatpak, with Flathub as a system remote, from `/usr/share/flatpak/remotes.d`.
+- Adwaita Sans, GNOME's interface font, & Noto Sans.
+- Packages are installed without their weak dependencies. Fedora's GNOME still needs WebKitGTK (for online accounts &
+  the shell's portal login), Evolution Data Server & Samba's client libraries.
+- Its kernel, initramfs, `os-release` & extension policy are the base's, which the build & the tests check, so the
+  base's sysexts, such as [nvidia](#nvidia), merge on it too.
+- There is no firmware for Wi-Fi, graphics or sound, which most laptops need: as in the base, `linux-firmware` is left out.
+
+```dockerfile
+FROM ghcr.io/defrostediceman/fedora-bootc-workstation:45
 ```
 
 ## Signed extensions
@@ -177,6 +199,11 @@ docker:
 
 `just build` (with `--build-arg EXTENSION_CERTS=optional` while no certificate is in `fedora/system-files/usr/lib/verity.d`), then `just test`, which installs the image to a disk, with a certificate made for the test trusted, boots it in a VM and checks it over SSH, with signed, unsigned & wrongly signed extensions. The test needs
 sudo, KVM, QEMU and OVMF. Pull requests build both architectures and boot the amd64 one.
+
+`just build-workstation` builds the workstation on the built image. `just workstation-check` checks that it has the
+base's kernel, initramfs, `os-release` & extension policy, and `just test-workstation [RAW CERT]...` boots it in a VM
+and checks GDM, NetworkManager, resolved & Flathub, and that each sysext RAW is refused until its CERT is trusted, then
+merges: the pull requests' run gives it the nvidia sysext.
 
 `just nvidia` builds the nvidia sysext for the built image, packs & signs it with the
 [ext action](https://github.com/defrostediceman/actions)'s recipes (from `main`;
