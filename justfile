@@ -497,7 +497,7 @@ test-workstation *exts:
         systemd-sysext refresh
         check "& merges once it is" merged "$name"
         case $name in
-            nvidia-*) check "its modules are this kernel's" bash -c 'modinfo -n nvidia_rs | grep -q "^/usr/lib/modules/$(uname -r)/extra/nvdriver/"' ;;
+            nvidia-*) check "its modules are this kernel's" bash -c 'modinfo -n nvidia_rs | tee /dev/stderr | grep -q "/modules/$(uname -r)/extra/nvdriver/nvidia_rs.ko"' ;;
         esac
         rm -f "/run/extensions/$f" "/run/verity.d/${f%.raw}.crt"
         systemd-sysext refresh
