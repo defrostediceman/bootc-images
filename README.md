@@ -1,10 +1,11 @@
-# bootc-images
+# novatron
 
-Small [bootc](https://bootc-dev.github.io/bootc/) base images to build machines from.
+Small [bootc](https://bootc-dev.github.io/bootc/) base images to build machines from, and system extensions for them.
 
 | Image | Architectures |
 |---|---|
 | `ghcr.io/defrostediceman/fedora-bootc:45` | amd64, arm64 |
+| `ghcr.io/defrostediceman/fedora-bootc-sysext/nvidia:<kernel>` | amd64 |
 
 ## Fedora
 
@@ -112,6 +113,47 @@ Turned on before step 3, the machine does not boot until it is off again. The ce
 It covers shim, systemd-boot, the kernel and its modules, but not the initramfs or the kernel's arguments. Modules from elsewhere, such as NVIDIA's,
 need a key of your own.
 
+## Sysexts
+
+### nvidia
+
+The NVIDIA driver for one kernel of the image, built with it, as a [systemd-sysext](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysext.html):
+an OCI artifact holding `nvidia-<kernel>-<hash>-x86-64.raw`, a disk image whose verity is signed for the certificate in
+[/usr/lib/verity.d](#signed-extensions), tagged with the kernel (`uname -r`) and with `<kernel>-<hash>`, where the hash
+covers [sysexts/nvidia](sysexts/nvidia). `<kernel>-<hash>` is published once & never moved; the kernel's tag follows the
+newest. It is published before the base of that kernel.
+
+| What | Version |
+|---|---|
+| [nvdriver](https://github.com/nvdriver/nvdriver), the default driver | 0.4.0 |
+| NVIDIA's open kernel modules, the fallback | 620.73.04 |
+| NVIDIA's userspace & GSP firmware, unchanged from its `.run` | 620.73.04 |
+| Ada boot firmware, from the kernel object of NVIDIA's open modules (MIT or GPL-2.0) | 580.178.04 |
+
+- It is named `nvidia-<kernel>` and carries `SYSEXT_LEVEL=<kernel>`, as the image's os-release does, so it merges only on
+  its kernel: an update's can be put in `/var/lib/extensions` before the reboot, beside the running kernel's, & is merged in
+  the initramfs of the first boot into it. Its `modules.dep` is the image's with these modules added, so an image with modules of
+  its own loses them while it is merged.
+- Merged in the initramfs, udev's rule loads the driver for an NVIDIA display controller. `nvidia-driver-wait` holds the
+  display manager until udev is done, `nvdriver-devnodes` gives nvdriver's devices NVIDIA's names, and `nvidia-cdi` writes
+  `/etc/cdi/nvidia.yaml` when the host has `nvidia-ctk` (nvdriver's patch needs Python with PyYAML).
+- For NVIDIA's open modules, link `/run/modprobe.d/nvidia-driver.conf` (or `/etc/modprobe.d/`) to
+  `/usr/share/nvidia-sysext/nvidia-open.conf` before udev starts.
+- OpenCL reads `/etc/OpenCL/vendors/nvidia.icd`, which a sysext cannot hold: the host adds it (`libnvidia-opencl.so.1`).
+- The modules are signed with the module signing key, whose certificate is the `MOK_CERT_DER` secret (base64) of the
+  `publish` environment; an image built on this one ships it as its `mok.der`. Enrol it once with `run0 mokutil --import mok.der` and
+  approve it at the next boot, as for `shim-enrol` above.
+
+With [stowah](https://github.com/defrostediceman/stowah), which links it as `/var/lib/extensions/nvidia-<kernel>.raw`
+(& `stowah fetch --kernel <kernel>` fetches an update's before its reboot):
+
+```toml
+[sysext.nvidia]
+image = "ghcr.io/defrostediceman/fedora-bootc-sysext/nvidia:{kernel}"
+key = "/usr/share/pki/cosign.pub"
+kernel = true
+```
+
 ## Signatures
 
 Images are signed with [cosign.pub](cosign.pub). To accept only signed ones, put this in `/etc/containers/policy.json`, under
@@ -136,6 +178,13 @@ docker:
 `just build` (with `--build-arg EXTENSION_CERTS=optional` while no certificate is in `fedora/system-files/usr/lib/verity.d`), then `just test`, which installs the image to a disk, with a certificate made for the test trusted, boots it in a VM and checks it over SSH, with signed, unsigned & wrongly signed extensions. The test needs
 sudo, KVM, QEMU and OVMF. Pull requests build both architectures and boot the amd64 one.
 
+`just nvidia` builds the nvidia sysext for the built image, packs & signs it with the
+[ext action](https://github.com/defrostediceman/actions)'s recipes (from their `feat/ext-builder` branch until it merges;
+`ACTIONS_REF` or `ACTIONS` picks others) and checks it. The modules are compiled with no key in reach, then signed in a
+layer of their own with no network. Pull requests sign the modules & the image with keys made for the run; `main` with the
+`publish` environment's `MOK_PRIVATE_KEY` & `MOK_CERT_DER` (base64) & `EXT_SIGNING_KEY` (PEM, for the certificate in
+`fedora/system-files/usr/lib/verity.d`), and publishes it only with those, & only if its modules are signed by `MOK_CERT_DER`.
+
 ## License
 
-Apache-2.0, for the files in this repository. The packages in the images have their own licenses.
+Apache-2.0, for the files in this repository. The packages in the images, and NVIDIA's files, have their own licenses.

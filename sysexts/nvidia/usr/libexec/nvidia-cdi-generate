@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Write /etc/cdi/nvidia.yaml (nvidia.com/gpu=all) for whichever driver loaded. Needs nvidia-ctk on the host.
+set -euo pipefail
+mkdir -p /etc/cdi
+if [[ -d /sys/module/nvidia_rs ]]; then
+    # nvdriver-devnodes.service made the /dev/nvidia* names; containers also need /dev/char.
+    nvidia-ctk cdi generate --library-search-path=/usr/lib64 --output=/etc/cdi/nvidia.yaml
+    /usr/libexec/nvdriver-cdi-patch /etc/cdi/nvidia.yaml
+else
+    nvidia-ctk system create-device-nodes --control-devices --load-kernel-modules
+    nvidia-ctk cdi generate --library-search-path=/usr/lib64 --output=/etc/cdi/nvidia.yaml
+fi
