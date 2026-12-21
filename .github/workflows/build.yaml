@@ -42,7 +42,8 @@ jobs:
       - uses: defrostediceman/actions/setup-podman@main
         with:
           version: "6"
-      - run: just build
+      # Only a pull request may build with no certificate for extensions: what is published needs one
+      - run: just build ${{ github.event_name == 'pull_request' && '--build-arg EXTENSION_CERTS=optional' || '' }}
       # The arm64 runners have no KVM.
       - if: matrix.arch == 'amd64'
         run: |

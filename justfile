@@ -147,37 +147,66 @@ test:
     check "a sysext of this kernel's level merged" test -e /usr/share/ext-test/level-ok
     check "one of another kernel's did not" test ! -e /usr/share/ext-test/level-bad
     check "one of this VERSION_ID still merges" test -e /usr/share/ext-test/vid
+    # what is merged: the good sysexts & the confext, or less
+    merged() {
+        local m=
+        [[ $(probe-ext 2> /dev/null) != probe-ext-ok ]] || m+=" probe-ext"
+        [[ ! -e /usr/share/ext-test/level-ok ]] || m+=" level-ok"
+        [[ $(hostnamectl hostname) != probe-host ]] || m+=" probe-confext"
+        echo "${m:- nothing}"
+    }
+    all=" probe-ext level-ok probe-confext"
+    # refresh beside a refused image: RC is what it exits, 0 or failed; it never merges, & the good ones stay merged
     refused() {
-        local kind=$1 file=$2 marker=$3 rc=0
+        local kind=$1 file=$2 marker=$3 want=$4 rc=0
         install -D -m 0644 "/var/tmp/ext/$file" "/run/${kind}s/$file"
-        "systemd-$kind" refresh > /tmp/refresh 2>&1 || rc=$?
-        echo "note systemd-$kind refresh with $file: exit $rc: $(tail -n 1 /tmp/refresh)" >> /tmp/notes
+        "systemd-$kind" refresh --always-refresh=yes || rc=$?
+        echo "exit $rc, merged:$(merged)"
         rm -f "/run/${kind}s/$file"
-        [[ ! -e $marker ]] || return 1
-        "systemd-$kind" refresh > /dev/null 2>&1
+        [[ ! -e $marker && $(merged) == "$all" ]] || return 1
+        if [[ $want == 0 ]]; then [[ $rc == 0 ]]; else [[ $rc != 0 ]]; fi || return 1
+        "systemd-$kind" refresh --always-refresh=yes && [[ $(merged) == "$all" ]]
     }
     for f in bad-unsigned bad-other bad-plain; do
-        check "a sysext $f is refused" refused sysext "$f.raw" "/usr/share/ext-test/$f"
+        check "a sysext refresh leaves $f out & merges the rest" refused sysext "$f.raw" "/usr/share/ext-test/$f" 0
     done
-    check "a confext signed for another certificate is refused" refused confext bad-conf.raw /etc/bad-conf
-    check "the good ones merge again" bash -c '[ "$(probe-ext)" = probe-ext-ok ] && [ "$(hostnamectl hostname)" = probe-host ]'
-    check "a certificate in /run/verity.d is trusted too" bash -c 'install -D -m 0644 /var/tmp/ext/ext-two.crt /run/verity.d/two.crt && install -m 0644 /var/tmp/ext/bad-conf.raw /run/confexts/ && systemd-confext refresh && test -e /etc/bad-conf; rc=$?; rm -f /run/confexts/bad-conf.raw /run/verity.d/two.crt; systemd-confext refresh; exit $rc'
+    check "a confext refresh beside one signed for another certificate fails, & keeps what was merged" refused confext bad-conf.raw /etc/bad-conf failed
+    check "a certificate in /run/verity.d is trusted too" bash -c 'install -D -m 0644 /var/tmp/ext/ext-two.crt /run/verity.d/two.crt && install -m 0644 /var/tmp/ext/bad-conf.raw /run/confexts/ && systemd-confext refresh && test -e /etc/bad-conf; rc=$?; rm -f /run/confexts/bad-conf.raw /run/verity.d/two.crt; systemd-confext refresh --always-refresh=yes; exit $rc'
     anyarch() {
         install -D -m 0644 /var/tmp/ext/anyarch.raw /run/extensions/anyarch.raw
-        systemd-sysext refresh > /dev/null 2>&1 || true
+        systemd-sysext refresh --always-refresh=yes > /dev/null 2>&1 || true
         if [[ -e /usr/share/ext-test/anyarch ]]; then echo "note an image typed for arm64 merges here" >> /tmp/notes; else echo "note an image typed for arm64 does not merge here" >> /tmp/notes; fi
         rm -f /run/extensions/anyarch.raw
-        systemd-sysext refresh > /dev/null 2>&1
+        systemd-sysext refresh --always-refresh=yes > /dev/null 2>&1
     }
     check "an image typed for another architecture: noted" anyarch
     cat /tmp/notes
-    install -m 0644 /var/tmp/ext/bad-conf.raw /var/lib/confexts/bad-conf.raw
+    install -m 0644 /var/tmp/ext/bad-other.raw /var/lib/extensions/bad-other.raw
     EOF
 
-    read -r -d '' after_bad_confext << 'EOF' || true
-    check "a confext refused in the initramfs stops every confext: /etc is plain" bash -c '[ "$(hostnamectl hostname)" != probe-host ] && ! id probe'
-    check "but sysexts merge, skipping any refused" bash -c '[ "$(probe-ext)" = probe-ext-ok ]'
-    check "and the refused one is not there" test ! -e /etc/bad-conf
+    # each boot with one refused image in place ($kind, in /var/lib): no image of that kind merges, the other kind does
+    read -r -d '' at_boot << 'EOF' || true
+    merged() {
+        local m=
+        [[ $(probe-ext 2> /dev/null) != probe-ext-ok ]] || m+=" probe-ext"
+        [[ ! -e /usr/share/ext-test/level-ok ]] || m+=" level-ok"
+        [[ $(hostnamectl hostname) != probe-host ]] || m+=" probe-confext"
+        echo "${m:- nothing}"
+    }
+    initrd() { journalctl -b -o cat -u "systemd-$1-sysroot.service" | grep -iE "fail|refus|signature|polic|merg" | tail -n 2 | tr "\n" " "; }
+    systemctl is-system-running --wait > /dev/null || true
+    check "the refused image is not merged" bash -c '! test -e /usr/share/ext-test/bad-other && ! test -e /etc/bad-conf'
+    want=" probe-confext" other=confext
+    [[ $kind == sysext ]] || want=" probe-ext level-ok" other=sysext
+    check "no $kind merged, & every $other did:$want" test "$(merged)" = "$want"
+    check "the initramfs merge of ${kind}s failed" systemctl is-failed -q "systemd-$kind-sysroot.service"
+    check "& only the merges of ${kind}s failed" test "$(systemctl --failed --no-legend --plain | cut -d" " -f1 | LC_ALL=C sort | tr "\n" " ")" = "systemd-$kind-sysroot.service systemd-$kind.service "
+    echo "note initramfs: $(initrd "$kind")"
+    EOF
+
+    read -r -d '' recovered << 'EOF' || true
+    check "with the refused images gone, every good one merges again" bash -c '[ "$(probe-ext)" = probe-ext-ok ] && test -e /usr/share/ext-test/level-ok && [ "$(hostnamectl hostname)" = probe-host ] && id probe'
+    check "no failed units" settled
     EOF
 
     image=$TEST_IMAGE port=${PORT:-2222}
@@ -263,7 +292,6 @@ test:
         echo bad > trees/bad-conf/etc/bad-conf
         mk bad-conf confext two x86-64
         ls ext'
-    sudo chown -R "$(id -u)" "$work/ext"
     # The image, trusting certificate one, in the initramfs too, as a machine's image adds its own
     tested=${TEST_IMAGE%:*}-signed-test:${TEST_IMAGE##*:}
     mkdir "$work/derived" && cp "$work/ext/ext-one.crt" "$work/derived/"
@@ -339,10 +367,23 @@ test:
     checks "$with_secure_boot"
     checks "$with_confext"
     checks "$with_signed_extensions"
-    run 'head -c 1M /dev/urandom > /var/lib/confexts/broken.raw'
     reboot
-    echo "ok   boots with a broken confext & one signed for another certificate"
-    checks "$after_bad_confext"
+    echo "ok   boots with a sysext signed for another certificate in /var/lib/extensions"
+    checks "kind=sysext
+    $at_boot"
+    run 'rm /var/lib/extensions/bad-other.raw && install -m 0644 /var/tmp/ext/bad-conf.raw /var/lib/confexts/'
+    reboot
+    echo "ok   boots with a confext signed for another certificate in /var/lib/confexts"
+    checks "kind=confext
+    $at_boot"
+    run 'rm /var/lib/confexts/bad-conf.raw && head -c 1M /dev/urandom > /var/lib/confexts/broken.raw'
+    reboot
+    echo "ok   boots with a confext that is no image at all"
+    checks "kind=confext
+    $at_boot"
+    run 'rm /var/lib/confexts/broken.raw'
+    reboot
+    checks "$recovered"
 
 lint:
     #!/usr/bin/env bash
@@ -351,7 +392,7 @@ lint:
     {{ just_executable() }} --show test | sed '1,/^test:$/d; s/^    //' > .test.sh
     # The checks run on the machine, so lint each as the script it becomes there.
     bash -c "$(sed '/^image=/,$d' .test.sh)"'
-        for v in on_first_boot with_secure_boot with_confext with_signed_extensions after_bad_confext; do
+        for v in on_first_boot with_secure_boot with_confext with_signed_extensions at_boot recovered; do
             printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
         done'
     shellcheck="{{ podman }} run --rm --security-opt label=disable -v $PWD:/src:ro -w /src

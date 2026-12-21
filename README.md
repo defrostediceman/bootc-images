@@ -48,26 +48,44 @@ bootc install to-disk --composefs-backend --generic-image /dev/DISK
 sysexts & confexts merge only if they are disk images whose dm-verity root hash is signed for a certificate the machine
 trusts: the image policy is `root=signed+absent:usr=signed+absent` for sysexts and `root=signed+absent` for confexts
 (`/usr/lib/systemd/{sysext,confext}.conf.d/60-signed.conf`), in the initramfs too. A plain file system, an image with
-unsigned verity or one signed for another certificate is refused. A refused sysext is skipped & the rest merge, but a
-refused confext stops the whole confext merge, so the machine has its plain `/etc` until it is gone: stowah tries each
-before keeping it. The
+unsigned verity or one signed for another certificate is refused, and a refused image never merges. The
 [ext action](https://github.com/defrostediceman/actions) builds & signs them. Directories in `/var/lib/extensions` are not
 disk images, & no policy covers them.
 
-**This image trusts no certificate yet**, so it merges no extension. The extension signing certificate goes in
-`fedora/system-files/usr/lib/verity.d/` as a PEM `.crt` (the public half only: never a key), where the build checks it and
-puts it in the initramfs. An image built on this one can add its own in `/usr/lib/verity.d`, then must rebuild the
-initramfs, as the test does:
+One refused image can stop the others of its kind, as the VM test shows:
+
+- **At boot**, one refused image in `/var/lib/extensions` (or `/var/lib/confexts`) fails the whole merge of its kind:
+  no sysext (or no confext) merges, and `systemd-sysext-sysroot` & `systemd-sysext` (or the confext ones) fail. The
+  other kind still merges, and the machine boots, with its plain `/etc` if the confexts failed.
+- **At runtime**, `systemd-sysext refresh` leaves a refused sysext out & merges the rest, and exits 0;
+  `systemd-confext refresh` fails, & keeps what was merged before.
+
+So a refused image must never reach those directories: stowah mounts each under this machine's image policy before it is
+tried, whether it fetched it or systemd-sysupdate installed it, and removes one it refuses.
+
+What the machine trusts: the certificates in `/usr/lib/verity.d`, `/usr/local/lib/verity.d`, `/etc/verity.d` &
+`/run/verity.d` (the last two only after the boot's first merge), and whatever the kernel trusts, as systemd asks the
+kernel first: Fedora's kernel is built with `CONFIG_DM_VERITY_VERIFY_ROOTHASH_SIG_SECONDARY_KEYRING` &
+`_PLATFORM_KEYRING`, so it takes signatures by its built-in key, the secondary & machine keyrings (every enrolled MOK)
+and the platform keyring (the firmware's `db`). A MOK key, such as the one for NVIDIA's modules, can therefore sign
+extensions too: keep it apart from the extension key, & as safe. An image signed for the arm64 partition types merges
+on x86-64 too.
+
+**A build needs a certificate.** With none, every extension would be refused, so the build fails unless
+`--build-arg EXTENSION_CERTS=optional` is given, as pull requests & tests do (`just build --build-arg
+EXTENSION_CERTS=optional`): what is published always trusts one. The extension signing certificate goes in
+`fedora/system-files/usr/lib/verity.d/` as a PEM `.crt` (the public half only: the build refuses a key), where the build
+checks it and puts it in the initramfs. Before the first image with it is published, sign again every extension the
+machines merge, or they are refused. An image built on this one can add its own in `/usr/lib/verity.d`, then must
+rebuild the initramfs, as the test does:
 
 ```dockerfile
 COPY extensions.crt /usr/lib/verity.d/
 RUN kver=$(ls /usr/lib/modules) && dracut --force --no-hostonly --kver "$kver" "/usr/lib/modules/$kver/initramfs.img"
 ```
 
-A certificate in `/etc/verity.d` or `/run/verity.d` is trusted too, after the boot's first merge.
-
-`/usr/lib/os-release` has `SYSEXT_LEVEL` set to the kernel's version, so a sysext with that `SYSEXT_LEVEL` (and an `ID`),
-such as one of kernel modules, merges only on that kernel; one with `VERSION_ID` merges as before.
+`/usr/lib/os-release` has `SYSEXT_LEVEL` & `CONFEXT_LEVEL` set to the kernel's version, so an extension with that level
+(and an `ID`), such as a sysext of kernel modules, merges only on that kernel; one with `VERSION_ID` merges as before.
 
 ## Secure Boot
 
@@ -115,7 +133,7 @@ docker:
 
 ## Development
 
-`just build`, then `just test`, which installs the image to a disk, with a certificate made for the test trusted, boots it in a VM and checks it over SSH, with signed, unsigned & wrongly signed extensions. The test needs
+`just build` (with `--build-arg EXTENSION_CERTS=optional` while no certificate is in `fedora/system-files/usr/lib/verity.d`), then `just test`, which installs the image to a disk, with a certificate made for the test trusted, boots it in a VM and checks it over SSH, with signed, unsigned & wrongly signed extensions. The test needs
 sudo, KVM, QEMU and OVMF. Pull requests build both architectures and boot the amd64 one.
 
 ## License

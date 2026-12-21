@@ -92,23 +92,34 @@ matchpathcon /var/lib/extensions.mutable/etc | grep -q ':etc_t:'
 matchpathcon /var/lib/extensions.mutable/etc/shadow | grep -q ':shadow_t:'
 EOF
 
-# Only signed extensions merge, by the certificates in /usr/lib/verity.d, in the initramfs too. A sysext whose
-# SYSEXT_LEVEL is a kernel's version merges only on that kernel.
+# Only signed extensions merge, by the certificates in /usr/lib/verity.d, in the initramfs too. A sysext (or
+# confext) whose SYSEXT_LEVEL (CONFEXT_LEVEL) is a kernel's version merges only on that kernel. With no certificate
+# no extension merges at all, so a build needs one, unless EXTENSION_CERTS=optional: for pull requests & tests.
+ARG EXTENSION_CERTS=required
 RUN <<'EOF'
 set -euo pipefail
 kver=$(ls /usr/lib/modules)
-if grep -q '^SYSEXT_LEVEL=' /usr/lib/os-release; then echo 'os-release has a SYSEXT_LEVEL already' >&2; exit 1; fi
-echo "SYSEXT_LEVEL=$kver" >> /usr/lib/os-release
+if grep -qE '^(SYSEXT|CONFEXT)_LEVEL=' /usr/lib/os-release; then echo 'os-release has a level already' >&2; exit 1; fi
+printf '%s\n' "SYSEXT_LEVEL=$kver" "CONFEXT_LEVEL=$kver" >> /usr/lib/os-release
 
 initrd=$(lsinitrd "/usr/lib/modules/$kver/initramfs.img")
 for f in usr/lib/systemd/sysext.conf.d/60-signed.conf usr/lib/systemd/confext.conf.d/60-signed.conf; do
     grep -q " $f$" <<< "$initrd"
 done
-for c in /usr/lib/verity.d/*.crt; do
+certs=0
+for c in /usr/lib/verity.d/*; do
     [[ -e $c ]] || continue
+    [[ $c == *.crt ]] || { echo "$c: only certificates, named *.crt, go in /usr/lib/verity.d" >&2; exit 1; }
+    if grep -q 'PRIVATE KEY' "$c"; then echo "$c holds a private key: only the certificate goes in the image" >&2; exit 1; fi
     grep -q -- '-----BEGIN CERTIFICATE-----' "$c"
     grep -q " ${c#/}$" <<< "$initrd"
+    certs=$((certs + 1))
 done
+case $EXTENSION_CERTS in
+    required) if (( certs == 0 )); then echo 'no certificate in /usr/lib/verity.d: every extension would be refused (EXTENSION_CERTS=optional builds anyway)' >&2; exit 1; fi ;;
+    optional) ;;
+    *) echo "EXTENSION_CERTS is required or optional, not $EXTENSION_CERTS" >&2; exit 1 ;;
+esac
 EOF
 
 RUN bootc container lint --fatal-warnings
