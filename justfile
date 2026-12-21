@@ -418,7 +418,7 @@ workstation-check:
     same() {
         {{ podman }} run --rm "$1" bash -c 'shopt -s nullglob; ls /usr/lib/modules; rpm -qa "kernel*" | sort
             find /usr/lib/modules -type f ! -name initramfs.img -print0 | sort -z | xargs -0 sha256sum
-            grep -vE "^(ID_LIKE|VARIANT|VARIANT_ID)=" /usr/lib/os-release | sha256sum /usr/lib/systemd/{sysext,confext}.conf.d/* /usr/lib/verity.d/*'
+            grep -vE "^(ID_LIKE|VARIANT|VARIANT_ID)=" /usr/lib/os-release | sha256sum - /usr/lib/systemd/{sysext,confext}.conf.d/* /usr/lib/verity.d/*'
     }
     initrd() {
         {{ podman }} run --rm "$1" bash -c 'lsinitrd /usr/lib/modules/*/initramfs.img' | awk '/^[-dlcbps][-rwxsStT]{9} / { print $9 }' | sort -u
