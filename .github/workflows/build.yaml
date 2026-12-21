@@ -94,7 +94,7 @@ jobs:
       # The workstation sysext, for the built workstation: Files, Ghostty & Firefox Beta
       - id: workstation
         run: |
-          just workstation-sysext-tree "$RUNNER_TEMP/workstation"
+          just sysext-tree workstation "$RUNNER_TEMP/workstation"
           echo "version=$(< "$RUNNER_TEMP/workstation/version")" >> "$GITHUB_OUTPUT"
           certs=(fedora/system-files/usr/lib/verity.d/*.crt)
           echo "cert=${certs[0]}" >> "$GITHUB_OUTPUT"
@@ -141,7 +141,7 @@ jobs:
       - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_EXTENSIONS == 'true'
         env:
           RAW: ${{ steps.workstation-sysext.outputs.image }}
-        run: just workstation-sysext-push "$RAW" "$GITHUB_SHA"
+        run: just sysext-push "$RAW" "$GITHUB_SHA"
   publish:
     needs: [lint, build]
     if: github.ref == 'refs/heads/main'
@@ -169,4 +169,4 @@ jobs:
               echo "::warning::the nvidia sysext is not published: MOK_PRIVATE_KEY, MOK_CERT_DER or EXT_SIGNING_KEY is not set"
           fi
           just publish "$GITHUB_SHA" "$RUNNER_TEMP/key"
-          just workstation-sysext-publish "$GITHUB_SHA" "$RUNNER_TEMP/key"
+          just sysext-publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"

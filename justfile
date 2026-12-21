@@ -702,39 +702,44 @@ nvidia out="output/nvidia":
     {{ just_executable() }} --justfile {{ justfile() }} nvidia-pack "{{ out }}"
     {{ just_executable() }} --justfile {{ justfile() }} nvidia-test "{{ out }}/nvidia-$(< "{{ out }}/version")-x86-64.raw" "{{ out }}/verity.crt"
 
-# Build the workstation sysext's tree for the built workstation into OUT/tree, & its version into OUT/version: a hash of
-# its packages, the workstation's & sysexts/workstation/
-workstation-sysext-tree out:
+# The image the sysext NAME of packages is built on, & merges on: the workstation's is the workstation, the others' the base
+_sysext-base name:
+    @if [[ "{{ name }}" == workstation ]]; then echo {{ WORKSTATION_IMAGE }}; else echo {{ TEST_IMAGE }}; fi
+
+# Build the tree of sysexts/NAME, a sysext of packages, for its built base into OUT/tree, & its version into OUT/version:
+# a hash of its packages, its base's & sysexts/NAME/
+sysext-tree name out:
     #!/usr/bin/env bash
     set -euo pipefail
+    base=$({{ just_executable() }} --justfile {{ justfile() }} _sysext-base "{{ name }}")
     built=$(mktemp -d -p "${TMPDIR:-/var/tmp}")
     trap '{{ podman }} run --rm -v "$built:/b" --security-opt label=disable quay.io/fedora/fedora:45 rm -rf /b/usr /b/packages; rmdir -- "$built"' EXIT
     rm -rf -- "{{ out }}/tree"
     mkdir -p "{{ out }}/tree"
-    {{ podman }} build --pull=newer --build-arg BASE={{ WORKSTATION_IMAGE }} --output type=local,dest="$built" \
-        -f sysexts/workstation/Containerfile .
+    {{ podman }} build --pull=newer --build-arg BASE="$base" --output type=local,dest="$built" \
+        -f "sysexts/{{ name }}/Containerfile" .
     # through tar, so the tree is the caller's, as the packer reads it
     {{ podman }} run --rm -v "$built:/b:ro" --security-opt label=disable quay.io/fedora/fedora:45 tar -C /b -c usr | tar -x -C "{{ out }}/tree"
-    src=$(cd sysexts/workstation && find . \( -type f -o -type l \) | LC_ALL=C sort | while read -r f; do
+    src=$(cd "sysexts/{{ name }}" && find . \( -type f -o -type l \) | LC_ALL=C sort | while read -r f; do
         stat -c '%n %a' "$f"
         if [[ -L $f ]]; then readlink "$f"; else cat "$f"; fi
     done | sha256sum)
-    # the workstation's packages too: one built on another workstation is another version
+    # its base's packages too: one built on another base is another version
     { echo "$src"; {{ podman }} run --rm -v "$built:/b:ro" --security-opt label=disable quay.io/fedora/fedora:45 cat /b/packages
-        {{ podman }} run --rm {{ WORKSTATION_IMAGE }} rpm -qa | LC_ALL=C sort; } |
+        {{ podman }} run --rm "$base" rpm -qa | LC_ALL=C sort; } |
         sha256sum | cut -c1-12 > "{{ out }}/version"
 
-# Pack OUT/tree as OUT/workstation-<version>-<arch>.raw, signed as nvidia-pack signs
-workstation-sysext-pack out:
+# Pack OUT/tree as OUT/NAME-<version>-<arch>.raw, signed as nvidia-pack signs
+sysext-pack name out:
     #!/usr/bin/env bash
     set -euo pipefail
     d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
     v=$(< "{{ out }}/version") keys=$(mktemp -d)
     trap 'rm -rf -- "$keys"' EXIT
     case $(uname -m) in x86_64) arch=x86-64 ;; aarch64) arch=arm64 ;; *) echo "no sysext for $(uname -m)" >&2; exit 1 ;; esac
-    rm -f "{{ out }}"/workstation-*.raw
+    rm -f "{{ out }}/{{ name }}"-*.raw
     # userspace only: it merges on any Fedora 45 base, whatever its kernel
-    EXT_NAME=workstation EXT_VERSION=$v EXT_TREE="{{ out }}/tree" EXT_ARCH=$arch EXT_ID=fedora EXT_VERSION_ID=45 \
+    EXT_NAME={{ name }} EXT_VERSION=$v EXT_TREE="{{ out }}/tree" EXT_ARCH=$arch EXT_ID=fedora EXT_VERSION_ID=45 \
         {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-build "{{ out }}"
     if [[ -n ${EXT_SIGNING_KEY:-} ]]; then
         cert=${EXTENSION_CERT:-$(ls fedora/system-files/usr/lib/verity.d/*.crt)}
@@ -748,7 +753,7 @@ workstation-sysext-pack out:
         key=$(< "$keys/key")
     fi
     EXT_SIGNING_KEY=$key EXT_CERT=$cert {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . \
-        ext-sign "{{ out }}/workstation-$v-$arch.raw"
+        ext-sign "{{ out }}/{{ name }}-$v-$arch.raw"
     cp "$cert" "{{ out }}/verity.crt"
 
 # Check RAW on the built workstation: it merges only once CERT is trusted, on any Fedora 45 kernel, & what it holds runs
@@ -795,8 +800,8 @@ workstation-sysext-test raw cert:
 
 # Build, pack & check the workstation sysext for the built workstation into OUT
 workstation-sysext out="output/workstation":
-    {{ just_executable() }} --justfile {{ justfile() }} workstation-sysext-tree "{{ out }}"
-    {{ just_executable() }} --justfile {{ justfile() }} workstation-sysext-pack "{{ out }}"
+    {{ just_executable() }} --justfile {{ justfile() }} sysext-tree workstation "{{ out }}"
+    {{ just_executable() }} --justfile {{ justfile() }} sysext-pack workstation "{{ out }}"
     {{ just_executable() }} --justfile {{ justfile() }} workstation-sysext-test "{{ out }}"/workstation-*.raw "{{ out }}/verity.crt"
 
 # The shared actions: the copy ACTIONS names, or main, cached
@@ -919,22 +924,22 @@ nvidia-publish commit key:
     fi
     sign "$version" "$kver"
 
-# Push RAW as the commit's workstation sysext for its architecture, unsigned, for the publish job
-workstation-sysext-push raw commit:
+# Push RAW, a sysext of packages, as the commit's for its architecture, unsigned, for the publish job
+sysext-push raw commit:
     #!/usr/bin/env bash
     set -euo pipefail
-    [[ "{{ raw }}" =~ workstation-[0-9a-f]+-(x86-64|arm64)\.raw$ ]] || { echo "not a workstation sysext: {{ raw }}" >&2; exit 1; }
-    artifact={{ sysexts }}/workstation:{{ commit }}-${BASH_REMATCH[1]}
+    [[ "{{ raw }}" =~ ([a-z]+)-[0-9a-f]+-(x86-64|arm64)\.raw$ ]] || { echo "not a sysext of packages: {{ raw }}" >&2; exit 1; }
+    artifact={{ sysexts }}/${BASH_REMATCH[1]}:{{ commit }}-${BASH_REMATCH[2]}
     {{ podman }} artifact rm "$artifact" 2> /dev/null || true
     {{ podman }} artifact add "$artifact" "{{ raw }}"
     {{ podman }} artifact push "$artifact"
 
-# Sign a commit's workstation sysexts with KEY, then tag each with its version & move 45 to it, by architecture:
+# Sign a commit's sysexts NAME with KEY, then tag each with its version & move 45 to it, by architecture:
 # VERSION-ARCH & 45-ARCH
-workstation-sysext-publish commit key:
+sysext-publish name commit key:
     #!/usr/bin/env bash
     set -euo pipefail
-    repo={{ sysexts }}/workstation
+    repo={{ sysexts }}/{{ name }}
     conf=$(mktemp -d)
     trap 'rm -rf "$conf"' EXIT
     printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$repo" > "$conf/r.yaml"
@@ -946,11 +951,11 @@ workstation-sysext-publish commit key:
     }
     for arch in x86-64 arm64; do
         if ! manifest=$(skopeo inspect --raw "docker://$repo:{{ commit }}-$arch" 2> /dev/null); then
-            echo "::warning::the workstation sysext for $arch is not published: EXT_SIGNING_KEY is not set, or its build failed"
+            echo "::warning::the {{ name }} sysext for $arch is not published: EXT_SIGNING_KEY is not set, or its build failed"
             continue
         fi
         file=$(jq -er '.layers[0].annotations["org.opencontainers.image.title"]' <<< "$manifest")
-        [[ $file =~ ^workstation-([0-9a-f]+)-$arch\.raw$ ]] || { echo "unexpected file in the artifact: $file" >&2; exit 1; }
+        [[ $file =~ ^{{ name }}-([0-9a-f]+)-$arch\.raw$ ]] || { echo "unexpected file in the artifact: $file" >&2; exit 1; }
         version=${BASH_REMATCH[1]}-$arch
         # a version is published once & never moved; 45 follows the newest
         if skopeo inspect --raw "docker://$repo:$version" > /dev/null 2>&1; then
