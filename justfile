@@ -415,8 +415,8 @@ workstation-check:
     #!/usr/bin/env bash
     set -euo pipefail
     same() {
-        {{ podman }} run --rm "$1" bash -c 'shopt -s nullglob; ls /usr/lib/modules; rpm -q kernel-core
-            sha256sum /usr/lib/modules/*/initramfs.img /usr/lib/os-release /usr/lib/systemd/{sysext,confext}.conf.d/* /usr/lib/verity.d/*'
+        {{ podman }} run --rm "$1" bash -c 'shopt -s nullglob; ls /usr/lib/modules; rpm -qa "kernel*" | sort
+            sha256sum /usr/lib/modules/*/{initramfs.img,modules.*} /usr/lib/os-release /usr/lib/systemd/{sysext,confext}.conf.d/* /usr/lib/verity.d/*'
     }
     diff <(same {{ TEST_IMAGE }}) <(same {{ WORKSTATION_IMAGE }}) ||
         { echo "the workstation's kernel, initramfs, os-release or extension policy is not its base's" >&2; exit 1; }
@@ -456,9 +456,16 @@ test-workstation *exts:
     check "the kernel is the base's" test "$(uname -r)" = "$KVER"
     check "& the os-release names it as its SYSEXT_LEVEL" grep -qx "SYSEXT_LEVEL=$KVER" /usr/lib/os-release
     check "it boots to the graphical target" bash -c '[ "$(systemctl get-default)" = graphical.target ] && systemctl is-active graphical.target'
+    # GDM's greeter runs as gdm, or as a gdm-greeter user of its own
     greeter() {
         systemctl is-active gdm || return 1
-        for _ in {1..60}; do pgrep -u gdm -x gnome-shell && return; sleep 2; done
+        local pid
+        for _ in {1..60}; do
+            for pid in $(pgrep -x gnome-shell); do [[ $(ps -o user= -p "$pid") == gdm* ]] && return; done
+            sleep 2
+        done
+        pgrep -a -f 'gdm|gnome|mutter|wayland' | while read -r p _; do ps -o user:20=,args= -p "$p"; done
+        journalctl -b -o cat --no-pager -u gdm _COMM=gnome-shell _COMM=gdm-wayland-session | tail -n 30
         return 1
     }
     check "GDM shows its greeter" greeter
@@ -473,15 +480,19 @@ test-workstation *exts:
     check "no extension is trusted that the base does not trust" test ! -e /etc/verity.d -a ! -e /run/verity.d
     EOF
 
-    # each image in /var/tmp/ext, with its certificate beside it as NAME.crt
+    # each image in /var/tmp/ext, with its certificate beside it as NAME.crt: one the image already trusts, as on main,
+    # merges at once
     read -r -d '' with_exts << 'EOF' || true
     merged() { test -e "/usr/lib/extension-release.d/extension-release.$1"; }
+    trusted() { local c; for c in /usr/lib/verity.d/*.crt; do cmp -s "$c" "$1" && return; done; return 1; }
     for raw in /var/tmp/ext/*.raw; do
         f=${raw##*/} rel=$(systemd-dissect --image-policy='*' --list "$raw" | grep -m1 'extension-release\.d/extension-release\.')
         name=${rel##*/extension-release.}
         install -D -m 0644 "$raw" "/run/extensions/$f"
         systemd-sysext refresh
-        check "$name is refused while its certificate is not trusted" bash -c "! test -e /usr/lib/extension-release.d/extension-release.$name"
+        if trusted "${raw%.raw}.crt"; then echo "note $name is signed for a certificate the image trusts"; else
+            check "$name is refused while its certificate is not trusted" bash -c "! test -e /usr/lib/extension-release.d/extension-release.$name"
+        fi
         install -D -m 0644 "${raw%.raw}.crt" "/run/verity.d/${f%.raw}.crt"
         systemd-sysext refresh
         check "& merges once it is" merged "$name"

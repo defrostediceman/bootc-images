@@ -8,8 +8,8 @@ COPY system-files/ /
 RUN <<'EOF'
 set -euo pipefail
 kver=$(ls /usr/lib/modules)
-kernel=$(rpm -q kernel-core)
-sums=$(sha256sum "/usr/lib/modules/$kver/initramfs.img" /usr/lib/os-release)
+kernel=$(rpm -qa 'kernel*' | sort)
+sums=$(sha256sum "/usr/lib/modules/$kver"/{initramfs.img,modules.*} /usr/lib/os-release)
 rpm -qa | sort > /tmp/before
 
 dnf -y install --setopt=install_weak_deps=False \
@@ -17,8 +17,9 @@ dnf -y install --setopt=install_weak_deps=False \
     pipewire-pulseaudio
 dnf clean all
 
-[ "$(ls /usr/lib/modules)" = "$kver" ] && [ "$(rpm -q kernel-core)" = "$kernel" ] || { echo "the kernel is not the base's" >&2; exit 1; }
+[ "$(ls /usr/lib/modules)" = "$kver" ] && [ "$(rpm -qa 'kernel*' | sort)" = "$kernel" ] || { echo "the kernel is not the base's" >&2; exit 1; }
 sha256sum -c --quiet <<< "$sums" || { echo "the initramfs or os-release is not the base's" >&2; exit 1; }
+rpm -q gnome-session-wayland-session xdg-desktop-portal-gnome mesa-dri-drivers wireplumber oo7-daemon
 for p in nautilus ptyxis gnome-terminal gnome-console firefox epiphany gnome-text-editor gnome-software libreoffice-core; do
     if rpm -q --quiet "$p"; then echo "$p is an application: it comes from Flatpak or a sysext" >&2; exit 1; fi
 done
@@ -26,7 +27,8 @@ done
 rpm -qa | sort | comm -13 /tmp/before - > /tmp/added
 systemd-tmpfiles --cat-config | awk '$1 !~ /^#/ { print $2 }' | sort -u > /tmp/covered
 rpm -q --qf '[%{FILENAMES}\t%{FILEMODES:octal}\t%{FILEUSERNAME}\t%{FILEGROUPNAME}\n]' $(< /tmp/added) |
-    awk -F'\t' '$1 ~ /^\/var\// && $2 ~ /^40[0-7]{3}$/ { printf "d %s %s %s %s -\n", $1, substr($2, length($2) - 3), $3, $4 }' |
+    awk -F'\t' '$1 ~ /^\/var\// && $2 ~ /^4[0-7]{4}$/ { m = substr($2, length($2) - 3); if (m == "0000") m = "-"
+        printf "d %s %s %s %s -\n", $1, m, $3, $4 }' |
     sort -u -k2,2 | awk 'NR == FNR { c[$1]; next } !($2 in c)' /tmp/covered - > /usr/lib/tmpfiles.d/workstation-var.conf
 sysusers=$(systemd-sysusers --cat-config)
 while read -r _ path _ user group _; do
@@ -46,7 +48,7 @@ RUN <<'EOF'
 set -euo pipefail
 matchpathcon /var/home/a | grep -q ':user_home_dir_t:'
 grep -qx 'dns=systemd-resolved' /usr/lib/NetworkManager/conf.d/50-resolved.conf
-for u in systemd-networkd.service systemd-networkd-wait-online.service systemd-networkd-resolve-hook.socket \
+for u in systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service systemd-networkd-resolve-hook.socket \
     systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket; do
     if systemctl -q is-enabled "$u" 2> /dev/null; then echo "$u is enabled" >&2; exit 1; fi
 done
