@@ -39,7 +39,7 @@ systemctl disable systemd-networkd.service systemd-networkd-wait-online.service 
     systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket
 systemctl enable NetworkManager.service NetworkManager-wait-online.service gdm.service
 systemctl set-default graphical.target
-rm -rf /run/dnf /var/log/* /var/cache/* /var/lib/*
+rm -rf /run/dnf /run/mdadm /run/samba /run/selinux-policy /tmp/* /var/log/* /var/cache/* /var/lib/*
 EOF
 
 RUN <<'EOF'
