@@ -885,7 +885,7 @@ test-homebrew raw cert:
 
     read -r -d '' runtime << 'EOF' || true
     check "no failed units before" settled
-    check "it merges at runtime, & Homebrew is in place when the refresh returns" bash -c 'systemd-sysext refresh && test -e /usr/lib/extension-release.d/extension-release.homebrew && [ "$(git -C /home/linuxbrew/.linuxbrew/Homebrew rev-parse HEAD)" = "$COMMIT" ]'
+    check "it merges at runtime, & Homebrew is in place when the refresh returns" bash -c 'systemd-sysext refresh && test -e /usr/lib/extension-release.d/extension-release.homebrew && [ "$(cd / && runuser -u linuxbrew -- git -C /home/linuxbrew/.linuxbrew/Homebrew rev-parse HEAD)" = "$COMMIT" ]'
     check "homebrew-setup made its user & prefix" bash -c '[ "$(systemctl show -P Result homebrew-setup)" = success ] && [ "$(stat -c "%U %G %a" /home/linuxbrew/.linuxbrew)" = "linuxbrew linuxbrew 755" ]'
     useradd -m tester
     check "brew runs for a user, from a login shell" bash -c 'runuser -l tester -c "brew --version" | grep "^Homebrew "'
@@ -903,7 +903,7 @@ test-homebrew raw cert:
     read -r -d '' at_boot << 'EOF' || true
     check "no failed units" settled
     check "the sysext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-sysext-sysroot.service | grep -q homebrew && test -e /usr/lib/extension-release.d/extension-release.homebrew'
-    check "homebrew-setup skips the Homebrew already in place" bash -c '[ "$(systemctl show -P ConditionResult homebrew-setup)" = no ] && git -C /home/linuxbrew/.linuxbrew/Homebrew describe --tags'
+    check "homebrew-setup skips the Homebrew already in place" bash -c '[ "$(systemctl show -P ConditionResult homebrew-setup)" = no ] && cd / && runuser -u linuxbrew -- git -C /home/linuxbrew/.linuxbrew/Homebrew describe --tags'
     check "brew & what it installed still run" bash -c 'runuser -l tester -c "brew --version && hello" | grep -qx "Hello, world!"'
     EOF
 
