@@ -3,6 +3,7 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 registry := env("REGISTRY", "ghcr.io/defrostediceman")
 image := registry + "/fedora-bootc"
 version := "45"
+export TEST_IMAGE := "localhost/fedora-bootc:" + version
 podman := if `id -u` == "0" { "podman" } else { "sudo podman" }
 
 [private]
@@ -14,12 +15,248 @@ build *args:
     {{ podman }} build --pull=newer --cap-add=all --device /dev/fuse --security-opt label=disable {{ args }} \
         -t localhost/fedora-bootc:{{ version }} -f fedora/Containerfile fedora
 
-# Boot the built image in a VM & check it
+# Install the built image to a disk, boot it in a VM with & without Secure Boot, & check it over SSH
 test:
-    tests/boot.sh localhost/fedora-bootc:{{ version }}
+    #!/usr/bin/env bash
+    # shellcheck disable=SC2016,SC2024
+    set -euo pipefail
+
+    read -r -d '' lib << 'EOF' || true
+    fail=0
+    check() {
+        local what=$1
+        shift
+        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
+            echo "FAIL $what"
+            sed 's/^/       /' /tmp/out
+            fail=1
+        fi
+    }
+    settled() {
+        systemctl is-system-running --wait
+        local failed
+        failed=$(systemctl --failed --no-legend --plain)
+        echo "$failed"
+        [[ -z $failed ]]
+    }
+    label() { [[ $(stat -c %C "$1") == *":$2:"* ]]; }
+    EOF
+
+    read -r -d '' on_first_boot << 'EOF' || true
+    check "no failed units" settled
+    check "SELinux enforces" test "$(getenforce)" = Enforcing
+    check "root is composefs, from an image bootc knows" bash -c 'bootc status --format=json | jq -e .status.booted.composefs'
+    check "systemd-boot started it" bash -c 'bootctl status | grep -q "systemd-boot"'
+    enrol() {
+        local h
+        h=$(mktemp)
+        mokutil --generate-hash=test1234 > "$h"
+        ! shim-enrol --help || return 1
+        shim-enrol --hash-file "$h" && [[ $(mokutil --list-new) == *fedora-signer-20250530* ]] || return 1
+        shim-enrol | grep "Already waiting" && mokutil --revoke-import
+    }
+    check "shim-enrol asks for approval at the next start" enrol
+    check "/usr is read-only" bash -c '! touch /usr/x'
+    check "/etc & /var are writable" touch /etc/x /var/x
+    useradd -m tester && install -d -o tester -m 700 /var/home/tester/.ssh && restorecon -R /var/home/tester
+    check "home is labelled" label /var/home/tester user_home_dir_t
+    check ".ssh is labelled" label /var/home/tester/.ssh ssh_home_t
+    check "names resolve through resolved" bash -c 'systemctl is-active systemd-resolved && resolvectl query localhost'
+    check "timesyncd keeps the time" bash -c 'systemctl is-active systemd-timesyncd && ! rpm -q chrony'
+    check "no NetworkManager, firewalld or sudo" bash -c '! rpm -q NetworkManager && ! rpm -q firewalld && ! rpm -q sudo'
+    useradd -m -G wheel admin
+    check "run0 asks wheel for a password" bash -c 'runuser -l admin -c "run0 --no-ask-password true" 2>&1 | grep "requires interactive authentication"'
+    cat > /etc/polkit-1/rules.d/49-test.rules <<'RULE'
+    polkit.addRule(function(action, subject) {
+        if (subject.isInGroup("wheel") && action.id === "org.freedesktop.systemd1.manage-units") { return polkit.Result.YES; }
+    });
+    RULE
+    systemctl restart polkit
+    check "wheel can use run0 once a rule allows it" bash -c '[ "$(runuser -l admin -c "run0 --no-ask-password id -u")" = 0 ]'
+    run0_files() {
+        local f
+        for f in /var/home/admin/f /tmp/admin-f; do
+            runuser -l admin -c "run0 id -u > $f && run0 id -u >> $f && [ \"\$(run0 cat < $f)\" = \$'0\\n0' ] && run0 ls /none 2> $f.err; grep -q none $f.err" || return 1
+        done
+        run0 id -u > /root/f && [[ $(< /root/f) == 0 ]]
+    }
+    check "run0 reads & writes files" run0_files
+    check "run0 runs bootc" bash -c 'runuser -l admin -c "run0 --via-shell bootc status" | grep -q BootcHost'
+    key_is_safe() {
+        runuser -l admin -c 'mkdir -m 700 .ssh && restorecon .ssh && echo key > .ssh/id && ! run0 true > .ssh/id' && label /var/home/admin/.ssh/id ssh_home_t
+    }
+    check "but not ~/.ssh" key_is_safe
+    check "others cannot" bash -c 'runuser -l tester -c "run0 --no-ask-password true" 2>&1 | grep -i "authentication required\|access denied"'
+    check "the update timer is not skipped" bash -c 'systemctl start bootc-fetch-apply-updates.timer && systemctl is-active bootc-fetch-apply-updates.timer; rc=$?; systemctl stop bootc-fetch-apply-updates.timer; exit $rc'
+    check "nor is its service" bash -c '! systemctl show -P Conditions bootc-fetch-apply-updates.service | grep ostree-booted'
+    check "SSH takes no passwords" bash -c 'sshd -T | grep -iqx "passwordauthentication no"'
+    check "one port online is enough" bash -c 'systemctl show -P ExecStart systemd-networkd-wait-online | grep -q -- --any && systemctl start systemd-networkd-wait-online'
+    check "the merge in the initramfs needs the labelled folder" bash -c 'grep -q ConditionPathIsDirectory /usr/lib/systemd/system/systemd-confext-sysroot.service.d/10-bootc.conf && lsinitrd "/usr/lib/modules/$(uname -r)/initramfs.img" | grep -q systemd-confext-sysroot.service.d/10-bootc.conf'
+
+    tree=$(mktemp -d /var/tmp/probe.XXXX) c=$tree/etc
+    mkdir -p "$c"/{extension-release.d,sysusers.d,systemd/system/multi-user.target.wants}
+    echo ID=_any > "$c"/extension-release.d/extension-release.probe
+    echo probe-host > "$c"/hostname
+    echo 'u probe - "Probe"' > "$c"/sysusers.d/probe.conf
+    printf '[Service]\nType=oneshot\nRemainAfterExit=yes\nExecStart=/usr/bin/id probe\n' > "$c"/systemd/system/probe.service
+    ln -s ../probe.service "$c"/systemd/system/multi-user.target.wants/
+    chcon -R -t etc_t "$tree" && chcon -R -t systemd_unit_file_t "$c"/systemd/system
+    mke2fs -q -t ext4 -d "$tree" /var/tmp/probe.raw 8M
+    mkdir -p /var/lib/confexts && ln -s /var/tmp/probe.raw /var/lib/confexts/
+    EOF
+
+    read -r -d '' with_secure_boot << 'EOF' || true
+    check "boots with Secure Boot on" bash -c 'bootctl status 2> /dev/null | grep -F "Secure Boot: enabled (user)"'
+    check "through shim" bash -c '[[ $(mokutil --list-enrolled) == *fedora-signer-20250530* ]]'
+    check "shim-enrol knows it is approved" bash -c 'shim-enrol | grep -F "Already approved"'
+    check "the kernel is locked down" grep -F '[integrity]' /sys/kernel/security/lockdown
+    check "units settle" settled
+    repair() {
+        local f=/boot/EFI/BOOT/grubx64.efi
+        echo broken > "$f"
+        systemctl restart shim-update
+        cmp "$f" /usr/lib/shim/systemd-bootx64.efi && cmp /boot/EFI/BOOT/BOOTX64.EFI /usr/lib/shim/shimx64.efi
+    }
+    check "an outdated boot file is replaced" repair
+    check "and left alone once current" bash -c 'out=$(/usr/libexec/shim-update) && [[ -z $out ]]'
+    rollback() {
+        local v=/boot/EFI/shim.version f=/boot/EFI/BOOT/mmx64.efi
+        echo "99-1 1-1" > "$v"
+        echo newer > "$f"
+        /usr/libexec/shim-update
+        [[ $(< "$f") == newer ]] || return 1
+        cp /usr/lib/shim/version "$v"
+        /usr/libexec/shim-update && cmp "$f" /usr/lib/shim/mmx64.efi
+    }
+    check "an older OS does not put older boot files back" rollback
+    EOF
+
+    read -r -d '' with_confext << 'EOF' || true
+    check "no failed units with a confext" settled
+    check "the confext merged before the boot began" test "$(hostnamectl hostname)" = probe-host
+    check "its user exists" id probe
+    check "its service started by itself" systemctl is-active probe
+    check "/etc is writable" bash -c 'echo kept > /etc/kept && useradd kept'
+    check "sshd & passwd keep their labels" bash -c 'stat -c %C /etc/passwd /etc/shadow | tr "\n" " " | grep "passwd_file_t.*shadow_t"'
+    systemd-confext refresh --always-refresh=yes
+    check "changes outlive a refresh" bash -c 'grep kept /etc/kept && id kept'
+    unmerged() {
+        systemctl show -P After confext-unmerge | grep -qw bootc-finalize-staged.service && ! journalctl -b | grep "ordering cycle" &&
+            systemctl stop confext-unmerge && ! mountpoint -q /etc/.systemd-confext && systemctl start confext-unmerge
+    }
+    check "an OS update copies /etc without the confext" unmerged
+    systemd-confext refresh
+    check "stowah is ready, & idle without a config" bash -c 'stowah version && systemctl is-enabled stowah.timer && [ "$(systemctl show -P ConditionResult stowah)" = no ]'
+    EOF
+
+    image=$TEST_IMAGE port=${PORT:-2222}
+    work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" boot.XXXXXX)
+    vm=
+    cleanup() {
+        [[ -z $vm ]] || kill "$vm" 2> /dev/null || true
+        sudo rm -rf "${work:?}"
+    }
+    trap cleanup EXIT
+
+    sudo podman run --rm "$image" bash -c '
+        awk -F: "\$3 >= 1000 && \$3 < 60000" /etc/passwd /usr/lib/passwd
+        grep -rshE "^u.? +[^ ]+ +[1-9][0-9]{3}([ :]|$)" /usr/lib/sysusers.d /etc/sysusers.d
+        find /etc/ssh /usr/lib/ostree /etc/ostree /root/ -name "ssh_host_*" -o -name auth.json -o -name authorized_keys 2> /dev/null
+        true' > "$work/personal"
+    [[ ! -s $work/personal ]] || {
+        cat "$work/personal" >&2
+        echo "boot: the image holds an account, key or login" >&2
+        exit 1
+    }
+
+    tools=localhost/bootc-images-test
+    sudo podman build -q -t "$tools" - > /dev/null << 'EOT'
+    FROM quay.io/fedora/fedora:45
+    RUN dnf -y install --setopt=install_weak_deps=False python3-virt-firmware qemu-img
+    EOT
+    sudo podman run --rm "$image" cat /usr/share/secure-boot/fedora-systemd-boot.der > "$work/fedora.der"
+    ssh-keygen -q -t ed25519 -N '' -f "$work/key"
+    truncate -s 10G "$work/disk.raw"
+    sudo podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
+        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "$image" \
+        bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check \
+        --root-ssh-authorized-keys /work/key.pub --karg console=ttyS0,115200n8 --via-loopback /work/disk.raw
+    sudo chown "$(id -u)" "$work/disk.raw"
+
+    code=/usr/share/edk2/ovmf/OVMF_CODE_4M.secboot.qcow2 vars=/usr/share/edk2/ovmf/OVMF_VARS_4M.secboot.qcow2 format=qcow2
+    [[ -e $code ]] || code=/usr/share/OVMF/OVMF_CODE_4M.ms.fd vars=/usr/share/OVMF/OVMF_VARS_4M.ms.fd format=raw
+    start() {
+        sudo podman run --rm --security-opt label=disable -v "$(dirname "$vars"):/fw:ro" -v "$work:/work" "$tools" \
+            virt-fw-vars -i "/fw/${vars##*/}" -o /work/vars --set-"$([[ $1 = on ]] && echo true || echo false)" SecureBootEnable \
+            --add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 /work/fedora.der > /dev/null
+        sudo chown "$(id -u)" "$work/vars"
+        qemu-system-x86_64 -machine q35,accel=kvm,smm=on -global driver=cfi.pflash01,property=secure,value=on \
+            -cpu host -smp 2 -m 2048 -display none -serial "file:$work/console" \
+            -drive "if=pflash,format=$format,readonly=on,file=$code" -drive "if=pflash,format=$format,file=$work/vars" \
+            -drive if=virtio,format=raw,file="$work/disk.raw" -device virtio-rng-pci \
+            -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22" &
+        vm=$!
+    }
+
+    run() {
+        ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
+            -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
+    }
+    up() {
+        for ((i = 0; i < 60; i++)); do
+            run true 2> /dev/null && return
+            kill -0 "$vm" && sleep 2
+        done
+        tail -n 60 "$work/console"
+        echo "boot: no SSH after two minutes" >&2
+        exit 1
+    }
+    checks() {
+        printf '%s\n' "$lib" "$1" 'exit "$fail"' | run bash -s || {
+            run journalctl -b -p warning --no-pager | tail -n 40
+            exit 1
+        }
+    }
+    reboot() {
+        local before now
+        before=$(run cat /proc/sys/kernel/random/boot_id)
+        run systemctl reboot || true
+        for ((i = 0; i < 60; i++)); do
+            now=$(run cat /proc/sys/kernel/random/boot_id 2> /dev/null) && [[ $now != "$before" ]] && return
+            sleep 2
+        done
+        tail -n 60 "$work/console"
+        echo "boot: no SSH two minutes after a reboot" >&2
+        exit 1
+    }
+    start off
+    up
+    checks "$on_first_boot"
+    run systemctl poweroff || true
+    wait "$vm"
+    start on
+    up
+    checks "$with_secure_boot"
+    checks "$with_confext"
+    run 'head -c 1M /dev/urandom > /var/lib/confexts/broken.raw'
+    reboot
+    echo "ok   boots with a broken confext"
 
 lint:
-    {{ podman }} run --rm --security-opt label=disable -v "$PWD:/src:ro" -w /src docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d tests/*.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'rm -f .test.sh .checks-*.sh' EXIT
+    {{ just_executable() }} --show test | sed '1,/^test:$/d; s/^    //' > .test.sh
+    # The checks run on the machine, so lint each as the script it becomes there.
+    bash -c "$(sed '/^image=/,$d' .test.sh)"'
+        for v in on_first_boot with_secure_boot with_confext; do
+            printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
+        done'
+    shellcheck="{{ podman }} run --rm --security-opt label=disable -v $PWD:/src:ro -w /src
+        docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
+    $shellcheck .test.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol
+    $shellcheck -e SC2016,SC2154,SC2329 .checks-*.sh
 
 # Push this architecture's build as VERSION-COMMIT-ARCH
 push commit arch:
