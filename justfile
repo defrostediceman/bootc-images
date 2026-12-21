@@ -409,18 +409,26 @@ test:
     reboot
     checks "$recovered"
 
-# Check the built workstation against the built image, with no VM: it has the same kernel, initramfs, os-release &
-# extension policy, so what merges on the base, such as its kernel's nvidia sysext, merges on the workstation too
+# Check the built workstation against the built image, with no VM: it has the same kernel, modules, os-release &
+# extension policy, so what merges on the base, such as its kernel's nvidia sysext, merges on the workstation too. Its
+# initramfs is its own, with graphics firmware, but holds all that the base's does.
 workstation-check:
     #!/usr/bin/env bash
     set -euo pipefail
     same() {
         {{ podman }} run --rm "$1" bash -c 'shopt -s nullglob; ls /usr/lib/modules; rpm -qa "kernel*" | sort
-            sha256sum /usr/lib/modules/*/{initramfs.img,modules.*} /usr/lib/os-release /usr/lib/systemd/{sysext,confext}.conf.d/* /usr/lib/verity.d/*'
+            sha256sum /usr/lib/modules/*/modules.* /usr/lib/os-release /usr/lib/systemd/{sysext,confext}.conf.d/* /usr/lib/verity.d/*'
+    }
+    initrd() {
+        {{ podman }} run --rm "$1" bash -c 'lsinitrd /usr/lib/modules/*/initramfs.img' | awk '/^[-dlcbps][-rwxsStT]{9} / { print $9 }' | sort -u
     }
     diff <(same {{ TEST_IMAGE }}) <(same {{ WORKSTATION_IMAGE }}) ||
-        { echo "the workstation's kernel, initramfs, os-release or extension policy is not its base's" >&2; exit 1; }
-    echo "ok   the workstation has its base's kernel, initramfs, os-release & extension policy"
+        { echo "the workstation's kernel, modules, os-release or extension policy is not its base's" >&2; exit 1; }
+    lost=$(comm -23 <(initrd {{ TEST_IMAGE }}) <(initrd {{ WORKSTATION_IMAGE }}))
+    [[ -z $lost ]] || { echo "the workstation's initramfs lacks what the base's has: $lost" >&2; exit 1; }
+    echo "ok   the workstation has its base's kernel, modules, os-release & extension policy, & its initramfs all the base's has"
+    {{ podman }} image inspect -f '{{{{.Size}}' {{ TEST_IMAGE }} {{ WORKSTATION_IMAGE }} |
+        { read -r base; read -r ws; echo "note size: the base $((base >> 20)) MiB, the workstation $((ws >> 20)) MiB"; }
 
 # Install the built workstation to a disk, boot it in a VM & check it over SSH. Each RAW CERT given, such as the
 # nvidia sysext of the base's kernel, is refused until CERT is trusted, & then merges.

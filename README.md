@@ -58,9 +58,13 @@ Files. They come from Flatpak or sysexts.
 - Adwaita Sans, GNOME's interface font, & Noto Sans.
 - Packages are installed without their weak dependencies. Fedora's GNOME still needs WebKitGTK (for online accounts &
   the shell's portal login), Evolution Data Server & Samba's client libraries.
-- Its kernel, initramfs, `os-release` & extension policy are the base's, which the build & the tests check, so the
-  base's sysexts, such as [nvidia](#nvidia), merge on it too.
-- There is no firmware for Wi-Fi, graphics or sound, which most laptops need: as in the base, `linux-firmware` is left out.
+- Its kernel, modules, `os-release` & extension policy are the base's, which the build & the tests check, so the
+  base's sysexts, such as [nvidia](#nvidia), merge on it too. Its initramfs is rebuilt: it holds all the base's does,
+  & Intel's graphics drivers (i915 & xe) with their GuC, HuC & DMC firmware, as they start there.
+- Firmware for laptops, from Fedora's split packages: Intel graphics, Wi-Fi (`iwlwifi`, both firmware APIs), Bluetooth,
+  audio (SOF, AVS, Cirrus amplifiers & ALSA's UCM profiles), camera (IVSC) & NPU, Realtek, the rest of `linux-firmware`,
+  the Wi-Fi regulatory database & CPU microcode (early, in the initramfs). BlueZ runs Bluetooth. NVIDIA's GSP firmware
+  comes with the [nvidia](#nvidia) sysext. AMD, Qualcomm, MediaTek, Broadcom & Atheros firmware is left out.
 
 ```dockerfile
 FROM ghcr.io/defrostediceman/fedora-bootc-workstation:45
@@ -201,8 +205,8 @@ docker:
 sudo, KVM, QEMU and OVMF. Pull requests build both architectures and boot the amd64 one.
 
 `just build-workstation` builds the workstation on the built image. `just workstation-check` checks that it has the
-base's kernel, initramfs, `os-release` & extension policy, and `just test-workstation [RAW CERT]...` boots it in a VM
-and checks GDM, NetworkManager, resolved & Flathub, and that each sysext RAW is refused until its CERT is trusted, then
+base's kernel, modules, `os-release` & extension policy, & that its initramfs holds all the base's does. `just
+test-workstation [RAW CERT]...` boots it in a VM and checks GDM, NetworkManager, resolved & Flathub, and that each sysext RAW is refused until its CERT is trusted, then
 merges: the pull requests' run gives it the nvidia sysext.
 
 `just nvidia` builds the nvidia sysext for the built image, packs & signs it with the
