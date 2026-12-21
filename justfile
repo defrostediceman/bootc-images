@@ -478,6 +478,8 @@ nvidia-test raw cert:
         fail() { echo "FAIL $*" >&2; exit 1; }
         kver=$(ls /usr/lib/modules) policy=root=signed+absent:usr=signed+absent
         mnt=$(mktemp -d)
+        # only the certificate it is signed for is trusted: hide those the image ships, such as the real one
+        for d in /usr/lib/verity.d /etc/verity.d; do [[ ! -d $d ]] || mount -t tmpfs none "$d"; done
         ! systemd-dissect --image-policy=$policy --mount --read-only /nvidia.raw "$mnt" > /dev/null 2>&1 || fail "it mounts with no certificate trusted"
         install -D -m 0644 /verity.crt /run/verity.d/test.crt
         systemd-dissect --image-policy=$policy --mount --read-only /nvidia.raw "$mnt" || fail "it is not signed for the certificate"
