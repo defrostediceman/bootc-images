@@ -27,13 +27,17 @@ EOF
 
 RUN <<'EOF'
 set -euo pipefail
-rpm -q --qf '[%{FILEFLAGS:fflags}\t%{FILENAMES}\n]' $(< /tmp/added) | awk -F'\t' '$1 !~ /g/ { print $2 }' | sort -u > /tmp/files
+: > /tmp/files
+: > /packages
+if [ -s /tmp/added ]; then
+    rpm -q --qf '[%{FILEFLAGS:fflags}\t%{FILENAMES}\n]' $(< /tmp/added) | awk -F'\t' '$1 !~ /g/ { print $2 }' | sort -u > /tmp/files
+    rpm -q --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n' $(< /tmp/added) | sort > /packages
+fi
 etc=$(grep '^/etc/' /tmp/files || true)
 [ -z "$etc" ] || echo "left out, as a sysext merges /usr only: $etc"
-grep -E '^/(usr|opt)/' /tmp/files | grep -v '^/usr/lib/\.build-id' | sed 's|^/||' > /tmp/ship
+grep -E '^/(usr|opt)/' /tmp/files | grep -v '^/usr/lib/\.build-id' | sed 's|^/||' > /tmp/ship || true
 tar -C / --no-recursion -cf - -T /tmp/ship | tar -C /tree -xf -
-rpm -q --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n' $(< /tmp/added) | sort > /packages
-test -x /tree/usr/bin/git -a -x /tree/usr/bin/tar
+command -v git tar > /dev/null
 EOF
 
 FROM scratch

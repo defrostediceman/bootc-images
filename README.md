@@ -227,16 +227,20 @@ key = "/usr/share/pki/cosign.pub"
 [its Containerfile](sysexts/homebrew/Containerfile)), with git & tar, which Homebrew needs & the base lacks. Formulae
 come from [stowah](https://github.com/defrostediceman/stowah), not from the sysext.
 
-- `homebrew-setup.service` clones Homebrew into `/home/linuxbrew/.linuxbrew` at the first boot with the sysext, &
-  never again: `brew update` keeps it current from then on, from GitHub.
+- `homebrew-setup.service` clones Homebrew into `/home/linuxbrew/.linuxbrew` the first time the sysext merges, & never
+  again: `brew update` keeps it current from then on, from GitHub. A merge or refresh at runtime restarts it
+  (`EXTENSION_RESTART_UNITS`) & returns once it is done, so no reboot is needed: it makes its user & folders itself.
+  stowah's brew items run after it as long as the `sysext.homebrew` item comes before them.
 - The prefix belongs to `linuxbrew`, a system user from `sysusers.d`, with its directories from `tmpfiles.d`.
   Homebrew lets only one user write its prefix: it runs with `umask go-w`, & git refuses a repository another user
   owns. So stowah installs as `linuxbrew`, & everyone else uses what it installs.
-- Login shells find Homebrew's tools after the system's, from `/usr/lib/profile.d/homebrew.sh`, so none stands in for a
+- Login shells find Homebrew's tools after the system's, from `/usr/lib/profile.d/homebrew.sh`, which the base's
+  `/etc/profile.d/usr-lib-profile.sh` reads, as Fedora's `/etc/profile` reads no folder in `/usr`. Being last, none stands in for a
   system command. Root's login shell does too, which `run0 --via-shell` gives. A plain `run0 TOOL` does not.
-- `stowah.service` runs after `homebrew-setup.service`.
+- At boot, `stowah.service` runs after `homebrew-setup.service`.
 
 ```toml
+# before the brew items, so the first sync has Homebrew
 [sysext.homebrew]
 image = "ghcr.io/defrostediceman/fedora-bootc-sysext/homebrew:45-x86-64"
 key = "/usr/share/pki/cosign.pub"
@@ -280,8 +284,8 @@ sysexts.
 does, then merges it in a container of the workstation, which checks that it is refused without its certificate, that
 every program & library in it finds its libraries, & that Ghostty & Firefox Beta run.
 `just sysext-tree homebrew OUT` & `just sysext-pack homebrew OUT` build the homebrew sysext for the built image;
-`just homebrew-sysext-test RAW CERT` checks it in a container, & `just test-homebrew RAW CERT` boots the base with it in
-a VM, & has stowah install `hello` with it.
+`just homebrew-sysext-test RAW CERT` checks it in a container, & `just test-homebrew RAW CERT` boots the base, merges it
+at runtime, checks `brew update` & has stowah install `hello` with it, then boots again with it merged in the initramfs.
 
 `just nvidia` builds the nvidia sysext for the built image, packs & signs it with the
 [ext action](https://github.com/defrostediceman/actions)'s recipes (from `main`;

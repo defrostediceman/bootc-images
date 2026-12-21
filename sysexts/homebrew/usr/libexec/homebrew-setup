@@ -4,10 +4,14 @@ set -euo pipefail
 prefix=/var/home/linuxbrew/.linuxbrew
 repo=$prefix/Homebrew
 [[ ! -e $repo/.git ]] || exit 0
-rm -rf "$repo.new"
+rm -rf "$repo.new" "$repo"
 git clone -q --branch stable file:///usr/share/homebrew/brew.git "$repo.new"
+# as Homebrew's installer leaves it, so `brew update` fetches main & its tags: stable follows no branch
 git -C "$repo.new" remote set-url origin https://github.com/Homebrew/brew
-mv "$repo.new" "$repo"
+git -C "$repo.new" branch -q --unset-upstream stable
+git -C "$repo.new" update-ref -d refs/remotes/origin/stable
+git -C "$repo.new" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+mv -T "$repo.new" "$repo"
 mkdir -p "$prefix/bin"
 ln -sfn ../Homebrew/bin/brew "$prefix/bin/brew"
 echo "Homebrew $(git -C "$repo" describe --tags 2> /dev/null || git -C "$repo" rev-parse HEAD) is in $prefix"

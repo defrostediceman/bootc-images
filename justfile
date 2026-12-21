@@ -741,9 +741,12 @@ sysext-pack name out:
     case $(uname -m) in x86_64) arch=x86-64 ;; aarch64) arch=arm64 ;; *) echo "no sysext for $(uname -m)" >&2; exit 1 ;; esac
     rm -f "{{ out }}/{{ name }}"-*.raw
     # userspace only: it merges on any Fedora 45 base, whatever its kernel, or, for the workstation's, on the workstation
-    id=fedora
+    id=fedora reload= restart=
     [[ {{ name }} != workstation ]] || id=novatron-workstation
+    # its units start on a merge at runtime, & homebrew-setup.service makes the prefix there & then
+    [[ {{ name }} != homebrew ]] || reload=1 restart=homebrew-setup.service
     EXT_NAME={{ name }} EXT_VERSION=$v EXT_TREE="{{ out }}/tree" EXT_ARCH=$arch EXT_ID=$id EXT_VERSION_ID=45 \
+        EXT_RELOAD_MANAGER=$reload EXT_RESTART_UNITS=$restart \
         {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-build "{{ out }}"
     if [[ -n ${EXT_SIGNING_KEY:-} ]]; then
         cert=${EXTENSION_CERT:-$(ls fedora/system-files/usr/lib/verity.d/*.crt)}
@@ -852,8 +855,9 @@ homebrew-sysext-test raw cert:
         echo "ok   homebrew sysext: signed, merges on any Fedora 45 kernel, git & tar run, Homebrew $COMMIT clones"
     '
 
-# Install the built image, trusting CERT, to a disk, boot it in a VM with RAW, the homebrew sysext, in /var/lib/extensions,
-# & check over SSH that it merges at boot, puts Homebrew in place & that stowah installs a formula with it
+# Install the built image, trusting CERT, to a disk & boot it in a VM. Put RAW, the homebrew sysext, in /var/lib/extensions
+# & check over SSH that it merges at runtime, with Homebrew in place before the refresh returns, that brew updates &
+# stowah installs a formula with it; then that it merges at boot & all still runs.
 test-homebrew raw cert:
     #!/usr/bin/env bash
     # shellcheck disable=SC2016
@@ -879,14 +883,14 @@ test-homebrew raw cert:
     }
     EOF
 
-    read -r -d '' merged << 'EOF' || true
-    check "no failed units" settled
-    check "the sysext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-sysext-sysroot.service | grep -q homebrew && test -e /usr/lib/extension-release.d/extension-release.homebrew'
-    check "linuxbrew owns the prefix" bash -c '[ "$(stat -c "%U %G %a" /home/linuxbrew/.linuxbrew)" = "linuxbrew linuxbrew 755" ]'
-    check "Homebrew is in place" bash -c 'systemctl is-active homebrew-setup || [ "$(systemctl show -P Result homebrew-setup)" = success ]; [ "$(git -C /home/linuxbrew/.linuxbrew/Homebrew rev-parse HEAD)" = "$COMMIT" ]'
+    read -r -d '' runtime << 'EOF' || true
+    check "no failed units before" settled
+    check "it merges at runtime, & Homebrew is in place when the refresh returns" bash -c 'systemd-sysext refresh && test -e /usr/lib/extension-release.d/extension-release.homebrew && [ "$(git -C /home/linuxbrew/.linuxbrew/Homebrew rev-parse HEAD)" = "$COMMIT" ]'
+    check "homebrew-setup made its user & prefix" bash -c '[ "$(systemctl show -P Result homebrew-setup)" = success ] && [ "$(stat -c "%U %G %a" /home/linuxbrew/.linuxbrew)" = "linuxbrew linuxbrew 755" ]'
     useradd -m tester
     check "brew runs for a user, from a login shell" bash -c 'runuser -l tester -c "brew --version" | grep "^Homebrew "'
     check "& as linuxbrew" bash -c 'cd / && runuser -u linuxbrew -- /home/linuxbrew/.linuxbrew/bin/brew --version | grep "^Homebrew "'
+    check "brew update updates it" bash -c 'cd / && runuser -u linuxbrew -- /home/linuxbrew/.linuxbrew/bin/brew update'
     printf '%s\n' 'brew "hello"' > /etc/Brewfile
     printf '%s\n' '[brew.tools]' 'file = "/etc/Brewfile"' 'user = "linuxbrew"' > /etc/stowah.toml
     check "stowah installs a formula" stowah sync
@@ -894,6 +898,13 @@ test-homebrew raw cert:
     check "& root, from a login shell, as run0 --via-shell gives it" bash -c 'bash -lc "hello" | grep -qx "Hello, world!"'
     check "it was poured from a bottle" bash -c 'cd / && runuser -u linuxbrew -- /home/linuxbrew/.linuxbrew/bin/brew info --json=v2 hello | grep -q "\"poured_from_bottle\": *true"'
     check "no failed units after" settled
+    EOF
+
+    read -r -d '' at_boot << 'EOF' || true
+    check "no failed units" settled
+    check "the sysext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-sysext-sysroot.service | grep -q homebrew && test -e /usr/lib/extension-release.d/extension-release.homebrew'
+    check "homebrew-setup skips the Homebrew already in place" bash -c '[ "$(systemctl show -P ConditionResult homebrew-setup)" = no ] && git -C /home/linuxbrew/.linuxbrew/Homebrew describe --tags'
+    check "brew & what it installed still run" bash -c 'runuser -l tester -c "brew --version && hello" | grep -qx "Hello, world!"'
     EOF
 
     image=$TEST_IMAGE port=${PORT:-2222}
@@ -945,17 +956,21 @@ test-homebrew raw cert:
         echo "boot: no SSH after three minutes" >&2
         exit 1
     }
+    checks() {
+        printf '%s\n' "$lib" "export COMMIT=$commit" "$1" 'exit "$fail"' | run bash -s || {
+            run journalctl -b -p warning --no-pager | tail -n 40
+            exit 1
+        }
+    }
     start
     up
     run 'mkdir -p /var/lib/extensions && cat > /var/lib/extensions/homebrew.raw' < "{{ raw }}"
+    checks "$runtime"
     run systemctl poweroff || true
     wait "$vm"
     start
     up
-    printf '%s\n' "$lib" "COMMIT=$commit" "$merged" 'exit "$fail"' | run bash -s || {
-        run journalctl -b -p warning --no-pager | tail -n 40
-        exit 1
-    }
+    checks "$at_boot"
 
 # The shared actions: the copy ACTIONS names, or main, cached
 _actions:
@@ -992,7 +1007,9 @@ lint:
             printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-workstation-$v.sh"
         done'
     bash -c "$(sed '/^image=/,$d' .test-homebrew.sh)"'
-        printf "%s\n" "#!/usr/bin/env bash" "$lib" "$merged" "exit \"\$fail\"" > .checks-homebrew-merged.sh'
+        for v in runtime at_boot; do
+            printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-homebrew-$v.sh"
+        done'
     shellcheck="{{ podman }} run --rm --security-opt label=disable -v $PWD:/src:ro -w /src
         docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
     $shellcheck .test.sh .test-workstation.sh .test-homebrew.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
