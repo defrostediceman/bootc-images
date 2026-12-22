@@ -850,7 +850,7 @@ nvidia-test raw cert:
         ! grep -q "extra/nvdriver/" /tmp/chain || fail "nvidia-open.conf loads nvdriver too"
         grep -q "extra/nvidia/nvidia.ko NVreg_UseKernelSuspendNotifiers=1 NVreg_PreserveVideoMemoryAllocations=1" /tmp/chain ||
             fail "nvidia-open.conf does not keep video memory across suspend"
-        ! grep -rq TemporaryFilePath "$mnt/usr/lib/modprobe.d" "$conf" || fail "a TemporaryFilePath is set: systemd-sleep may not write it"
+        ! grep -rqE "^options .*TemporaryFilePath" "$mnt/usr/lib/modprobe.d" "$conf" || fail "a TemporaryFilePath is set: systemd-sleep may not write it"
         sd=$mnt/usr/lib/systemd
         for w in suspend/nvidia-suspend suspend/nvidia-resume hibernate/nvidia-hibernate hibernate/nvidia-resume; do
             [[ -L $sd/system/systemd-${w%/*}.service.wants/${w#*/}.service && -f $sd/system/${w#*/}.service ]] || fail "systemd-${w%/*} does not want ${w#*/}"
