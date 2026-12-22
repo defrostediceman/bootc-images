@@ -97,7 +97,26 @@ initramfs & a command line with the composefs digest of the image, so the kernel
 - arm64 is built & its UKI checked, but only amd64 is booted in the tests: the arm64 runners have no KVM. There,
   shim is signed only by Microsoft's 2023 certificate (see [Secure Boot](#secure-boot)).
 - It is built in two passes: a first install of the image learns its digest, then the UKI is built, signed & copied
-  into `/boot/EFI/Linux`, which the digest leaves out. A UKI a test key signed is never published.
+  into `/boot/EFI/Linux`, which the digest leaves out. A UKI a test key signed is never published. Anything else added
+  after the first pass changes the digest & the image refuses to install, so the MOK-signed systemd-boot goes into
+  `/usr/lib/shim` before it.
+
+### Installing a machine with a confext
+
+A machine's confext carries its users, so it has to merge before `systemd-sysusers` & `sshd` start, which means in the
+initramfs. That merge runs only if `/var/lib/extensions.mutable/etc` exists: SELinux is not loaded in the initramfs to
+label a folder made there. A fresh install has no such folder until its first boot's tmpfiles, so after
+`bootc install to-disk`, also:
+
+- put the machine's signed confext in `/var/lib/confexts` of the new install's `/var` (`state/os/default/var` on the
+  root partition), with stowah's records if stowah fetched it, so stowah owns it from the start;
+- make `var/lib/extensions.mutable/etc` there, labelled `etc_t` (its parent `var_lib_t`).
+
+Users get their passwords from credentials named `passwd.hashed-password.<user>`; import them all with a
+`systemd-sysusers.service` drop-in, `ImportCredential=passwd.hashed-password.*`, as Fedora's unit imports root's only.
+The hash must not end in a newline: `systemd-sysusers` then refuses the user & exits 1, & the reason is printed only at
+debug level. Users from sysusers get no subordinate IDs, so the base ships `/etc/subuid` & `/etc/subgid` keyed by UID
+(1000-1099) for rootless Podman.
 
 ## Signed extensions
 
