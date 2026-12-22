@@ -7,7 +7,8 @@ case $(uname -m) in
     aarch64) arch=aa64 ;;
 esac
 src=/usr/lib/shim
-efi=$(bootctl --print-esp-path)/EFI
+# a boot partition mounted elsewhere, such as a new install's, else the running system's
+efi=${1:-$(bootctl --print-esp-path)}/EFI
 put() {
     cmp -s "$1" "$2" && return
     cp "$1" "$2.new" || {

@@ -82,15 +82,16 @@ FROM ghcr.io/defrostediceman/novatron/fedora/workstation:45
 
 `novatron/fedora/server:45-uki` & `novatron/fedora/workstation:45-uki` are the base & the workstation sealed for Secure Boot with a
 UKI, to install & boot as they are:
-Microsoft's shim, then Fedora's GRUB, which shim trusts, then one UKI signed with the MOK, the `publish` environment's
+Microsoft's shim, then systemd-boot & one UKI, both signed with the MOK, the `publish` environment's
 `MOK_PRIVATE_KEY` & `MOK_CERT_DER`, the key that signs the [nvidia](#nvidia) modules. The UKI holds the kernel, the
 initramfs & a command line with the composefs digest of the image, so the kernel, initramfs, arguments & every file in
 `/usr` are what was signed.
 
 - Enrol `MOK_CERT_DER` once: `run0 mokutil --import mok.der`, reboot & approve it in MokManager.
-- Install it with `bootc install to-disk --composefs-backend`, which uses GRUB here (`/usr/lib/bootc/install/60-grub.toml`):
-  machines then follow their `45-uki`, so each `bootc upgrade` brings a new signed UKI. `shim-update.service`, which puts
-  systemd-boot in GRUB's place, is masked, & bootupd keeps shim & GRUB current.
+- Install it with `bootc install to-disk --composefs-backend`, then put shim in front of systemd-boot with the image's
+  `/usr/libexec/shim-update ESP`, ESP being the new disk's boot partition, mounted: bootc installs systemd-boot alone
+  ([bootc#2512](https://github.com/bootc-dev/bootc/pull/2512)), which firmware refuses with Secure Boot on. From then on
+  `shim-update.service` keeps both current, & machines follow their `45-uki`, so each `bootc upgrade` brings a new signed UKI.
 - The command line holds `rw` & the digest only: the root partition is found by its type. Anything else, such as a
   machine's `pci=realloc=on`, needs a signed UKI addon, not a change to the image. NVIDIA's driver settings, such as
   keeping nouveau away, belong to the [nvidia](#nvidia) sysext: nouveau is not in the initramfs, & the sysext's
@@ -304,7 +305,7 @@ sudo, KVM, QEMU and OVMF. Pull requests build both architectures and boot the am
 
 `just seal-uki NAME` seals the built image NAME, `fedora` or `workstation`, with a UKI signed by `MOK_PRIVATE_KEY` &
 `MOK_CERT_DER`, or else a test key, & `just test-uki NAME output/uki/mok.der` installs it, boots it with Secure Boot &
-that certificate as a MOK, & checks that the UKI booted it from GRUB with its composefs digest, following its `45-uki`.
+that certificate as a MOK, & checks that shim & systemd-boot started the UKI, with its composefs digest, following its `45-uki`.
 
 `just build-workstation` builds the workstation on the built image. `just workstation-check` checks that it has the
 base's kernel, modules, `os-release` & extension policy, & that its initramfs holds all the base's does. `just
