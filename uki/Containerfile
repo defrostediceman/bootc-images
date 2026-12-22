@@ -20,7 +20,7 @@ rm -f /usr/lib/bootupd/updates/BIOS.json
 test -s /usr/lib/bootupd/updates/EFI.json
 
 systemctl mask shim-update.service
-rm -rf /run/dnf /tmp/* /var/log/* /var/cache/* /var/lib/dnf
+rm -rf /run/dnf /tmp/* /var/log/* /var/cache/* /var/lib/*
 EOF
 
 RUN bootc container lint --fatal-warnings
