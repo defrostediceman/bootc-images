@@ -1062,7 +1062,7 @@ test-homebrew raw cert:
     useradd -m tester
     check "brew runs for a user, from a login shell" bash -c 'runuser -l tester -c "brew --version" | grep "^Homebrew "'
     check "& as linuxbrew" bash -c 'cd / && runuser -u linuxbrew -- /home/linuxbrew/.linuxbrew/bin/brew --version | grep "^Homebrew "'
-    check "brew update updates it" bash -c 'cd / && runuser -u linuxbrew -- /home/linuxbrew/.linuxbrew/bin/brew update'
+    check "root's brew updates it, as linuxbrew" bash -c 'cd /root && /usr/bin/brew update'
     printf '%s\n' 'brew "hello"' > /etc/Brewfile
     printf '%s\n' '[brew.tools]' 'file = "/etc/Brewfile"' 'user = "linuxbrew"' > /etc/stowah.toml
     check "stowah installs a formula" stowah sync
