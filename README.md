@@ -56,7 +56,9 @@ Files. They come from Flatpak or sysexts.
 - GDM starts GNOME Shell, & the machine boots to `graphical.target`. GNOME Settings is there for displays, Wi-Fi & sound.
 - NetworkManager replaces networkd, which is masked with its sockets, as GNOME's network settings need it. resolved
   still resolves, with the DNS servers NetworkManager gives it. Connections made on the machine, such as Wi-Fi, are kept
-  in `/var/lib/NetworkManager/system-connections`, not in `/etc`, where a confext's mutable layer would take them.
+  in `/var/lib/NetworkManager/system-connections`, not in `/etc`, where a confext's mutable layer would take them. A
+  confext can still ship connections in `/etc/NetworkManager/system-connections`: `nm-etc-connections` copies them to
+  `/run` at boot, root-only as NetworkManager wants, unless one was changed on the machine & saved to `/var`.
 - UPower & power-profiles-daemon for the battery & power modes, & BlueZ for Bluetooth.
 - PipeWire & WirePlumber, with PipeWire's PulseAudio server, which GNOME's sound settings use.
 - Flatpak, with Flathub as a system remote, from `/usr/share/flatpak/remotes.d`.
