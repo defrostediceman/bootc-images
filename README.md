@@ -226,6 +226,7 @@ so a rebuild that changes nothing publishes nothing new.
 | Files (Nautilus) | Fedora | Fedora's |
 | [Ghostty](https://ghostty.org) | the [scottames/ghostty](https://copr.fedorainfracloud.org/coprs/scottames/ghostty/) COPR | `2DEF B319 CCC3 F393 B6DA EAB2 97C8 3CA0 FEB5 DAFB` |
 | Firefox Beta | [Mozilla's RPM repository](https://packages.mozilla.org/rpm/firefox) | `14F2 6682 D091 6CDD 81E3 7B6D 61B7 B526 D98F 0353` |
+| GNOME Extensions & the extensions AppIndicator, Background Logo, Blur my Shell, Caffeine, Dash to Dock, Just Perfection & Launch new instance, installed but not turned on | Fedora | Fedora's |
 
 - The two keys are checked against the SHA-256 pinned in [its Containerfile](sysexts/workstation/Containerfile), then
   by fingerprint, & each repository gives only its own package. A key that changes fails the build until the pin is
