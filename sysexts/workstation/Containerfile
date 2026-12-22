@@ -77,3 +77,5 @@ FROM scratch
 COPY --from=build /tree/usr /usr
 COPY --from=build /packages /packages
 COPY sysexts/workstation/usr /usr
+
+LABEL org.opencontainers.image.source="https://github.com/defrostediceman/novatron"

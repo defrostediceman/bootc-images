@@ -127,3 +127,5 @@ RUN bootc container lint --fatal-warnings
 LABEL containers.bootc=1
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
+
+LABEL org.opencontainers.image.source="https://github.com/defrostediceman/novatron"
