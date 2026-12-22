@@ -663,7 +663,16 @@ test-workstation *exts:
         systemd-sysext refresh
         check "& merges once it is" merged "$name"
         case $name in
-            nvidia-*) check "its modules are this kernel's" bash -c 'modinfo -n nvidia_rs | tee /dev/stderr | grep -q "/modules/$(uname -r)/extra/nvdriver/nvidia_rs.ko"' ;;
+            nvidia-*)
+                check "its modules are this kernel's" bash -c 'modinfo -n nvidia_rs | tee /dev/stderr | grep -q "/modules/$(uname -r)/extra/nvdriver/nvidia_rs.ko"'
+                check "suspend & hibernate want its sleep hooks" bash -c 'systemctl show -p Wants --value systemd-suspend.service | grep -w nvidia-suspend.service &&
+                    systemctl show -p Wants --value systemd-hibernate.service | grep -w nvidia-hibernate.service'
+                check "the open modules keep video memory across suspend" bash -c 'mkdir -p /run/modprobe.d
+                    ln -sf /usr/share/nvidia-sysext/nvidia-open.conf /run/modprobe.d/nvidia-driver.conf
+                    modprobe -n -v nvidia | grep "nvidia.ko NVreg_UseKernelSuspendNotifiers=1 NVreg_PreserveVideoMemoryAllocations=1"; r=$?
+                    rm /run/modprobe.d/nvidia-driver.conf
+                    exit $r'
+                ;;
             workstation)
                 check "Ghostty runs" bash -c 'ghostty --version | grep "^Ghostty "'
                 check "Firefox Beta runs" bash -c 'firefox-beta --version | grep -E "^Mozilla Firefox [0-9.]+b[0-9]+$"'
@@ -839,7 +848,15 @@ nvidia-test raw cert:
         modprobe -C "$conf/nvidia-open.conf" -d "$root" -S "$kver" -n -v nvidia-gpu > /tmp/chain
         grep -q "extra/nvidia/nvidia-drm.ko modeset=1 fbdev=1" /tmp/chain || fail "nvidia-open.conf does not load the open modules"
         ! grep -q "extra/nvdriver/" /tmp/chain || fail "nvidia-open.conf loads nvdriver too"
-        echo "ok   nvidia sysext: signed, merges on its kernel only, labelled, modules signed & built for it, both driver choices resolve"
+        grep -q "extra/nvidia/nvidia.ko NVreg_UseKernelSuspendNotifiers=1 NVreg_PreserveVideoMemoryAllocations=1" /tmp/chain ||
+            fail "nvidia-open.conf does not keep video memory across suspend"
+        ! grep -rqE "^options .*TemporaryFilePath" "$mnt/usr/lib/modprobe.d" "$conf" || fail "a TemporaryFilePath is set: systemd-sleep may not write it"
+        sd=$mnt/usr/lib/systemd
+        for w in suspend/nvidia-suspend suspend/nvidia-resume hibernate/nvidia-hibernate hibernate/nvidia-resume; do
+            [[ -L $sd/system/systemd-${w%/*}.service.wants/${w#*/}.service && -f $sd/system/${w#*/}.service ]] || fail "systemd-${w%/*} does not want ${w#*/}"
+        done
+        [[ -x $sd/system-sleep/nvidia && -x $mnt/usr/bin/nvidia-sleep.sh ]] || fail "the sleep hooks are missing"
+        echo "ok   nvidia sysext: signed, merges on its kernel only, labelled, modules signed & built for it, both driver choices resolve, suspend set up"
     '
 
 # Build, pack & check the nvidia sysext for the built image into OUT
