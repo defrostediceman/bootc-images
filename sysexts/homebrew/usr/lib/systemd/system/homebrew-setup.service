@@ -1,0 +1,19 @@
+# Started at boot, & restarted by each merge or refresh of the sysext, so the first merge at runtime needs no reboot:
+# it makes its user & folders itself, as their sysusers.d & tmpfiles.d files are new to the running system. Not User=,
+# which systemd resolves before every command, "+" ones too: the user does not exist yet.
+[Unit]
+Description=Put Homebrew in /home/linuxbrew the first time
+ConditionPathExists=!/var/home/linuxbrew/.linuxbrew/Homebrew/.git
+DefaultDependencies=no
+After=local-fs.target
+Before=stowah.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStartPre=systemd-sysusers /usr/lib/sysusers.d/homebrew.conf
+ExecStartPre=systemd-tmpfiles --create /usr/lib/tmpfiles.d/homebrew.conf
+ExecStart=runuser -u linuxbrew -- /usr/libexec/homebrew-setup
+
+[Install]
+WantedBy=multi-user.target
