@@ -1,0 +1,18 @@
+#!/bin/bash
+# brew for every user: Homebrew lets only linuxbrew write its prefix, so whatever changes it runs as linuxbrew, through
+# run0 for anyone else, in this folder if linuxbrew may read it & else in /. This is ahead of the prefix on PATH.
+set -euo pipefail
+brew=/home/linuxbrew/.linuxbrew/bin/brew
+[[ -x $brew ]] || { echo "brew: Homebrew is not set up yet: see homebrew-setup.service" >&2; exit 1; }
+
+case ${1-} in
+    "" | -v | --version | --prefix | --cellar | --repository | --env | shellenv | help | commands | list | ls | info | \
+        desc | search | deps | uses | leaves | outdated | home | config) exec "$brew" "$@" ;;
+esac
+
+if [[ $(id -un) == linuxbrew ]]; then
+    exec "$brew" "$@"
+elif ((EUID)); then
+    exec run0 --chdir=/ --setenv=BREW_DIR="$PWD" /bin/bash "$(realpath "$0")" "$@"
+fi
+exec runuser -u linuxbrew -- sh -c 'cd "$0" 2> /dev/null || cd /; exec "$@"' "${BREW_DIR:-$PWD}" "$brew" "$@"
