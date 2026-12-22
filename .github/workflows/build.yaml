@@ -157,15 +157,33 @@ jobs:
           WS_RAW: ${{ steps.workstation-sysext.outputs.image }}
           WS_CERT: ${{ steps.workstation-sysext.outputs.cert }}
         run: just test-workstation "$RAW" "$CERT" "$WS_RAW" "$WS_CERT"
+      # a machine's confext, as a sealed install gets one: a user, & its password from a credential
+      - id: confext
+        if: matrix.arch == 'amd64'
+        uses: defrostediceman/actions/ext@main
+        with:
+          kind: confext
+          name: test-user
+          version: "1"
+          tree: ${{ github.workspace }}/tests/confext
+          id: fedora
+          version-id: "45"
+          file: test-user.raw
+          out: ${{ runner.temp }}/confext
+          key: ${{ secrets.EXT_SIGNING_KEY }}
+          cert: ${{ steps.workstation.outputs.cert }}
+          test: ${{ env.CAN_SIGN_EXTENSIONS != 'true' }}
       # the base & the workstation sealed with a UKI signed with the MOK (a test key's in a pull request), each
-      # booted with Secure Boot: amd64 only, as the arm64 runners have no KVM
+      # booted with Secure Boot & the confext: amd64 only, as the arm64 runners have no KVM
       - env:
           MOK_PRIVATE_KEY: ${{ secrets.MOK_PRIVATE_KEY }}
           MOK_CERT_DER: ${{ secrets.MOK_CERT_DER }}
+          CONFEXT: ${{ steps.confext.outputs.image }}
+          CONFEXT_CERT: ${{ steps.confext.outputs.cert }}
         run: |
           for name in workstation fedora; do
               just seal-uki "$name" "$RUNNER_TEMP/uki-$name"
-              [ "${{ matrix.arch }}" != amd64 ] || just test-uki "$name" "$RUNNER_TEMP/uki-$name/mok.der"
+              [ "${{ matrix.arch }}" != amd64 ] || just test-uki "$name" "$RUNNER_TEMP/uki-$name/mok.der" "$CONFEXT" "$CONFEXT_CERT"
           done
       # Nothing is pushed until it can be signed.
       - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true'

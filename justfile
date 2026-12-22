@@ -115,7 +115,7 @@ seal-uki name out="output/uki":
 
 # Install NAME's sealed image, following its published tag, boot it in a VM with Secure Boot & CERT (DER) enrolled
 # as a MOK, & check over SSH that shim, systemd-boot & the signed UKI booted it, with the composefs digest from the UKI
-test-uki name cert:
+test-uki name cert confext="" confext_cert="":
     #!/usr/bin/env bash
     # shellcheck disable=SC2016
     set -euo pipefail
@@ -129,6 +129,12 @@ test-uki name cert:
     }
     trap cleanup EXIT
     cp "{{ cert }}" "$work/mok.der"
+    confext=
+    if [[ -n "{{ confext }}" ]]; then
+        confext=$(basename "{{ confext }}")
+        cp "{{ confext }}" "$work/$confext"
+        openssl x509 -in "{{ confext_cert }}" -outform DER -out "$work/ext.der"
+    fi
     ssh-keygen -q -t ed25519 -N '' -f "$work/key"
     truncate -s 16G "$work/disk.raw"
     {{ podman }} run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
@@ -146,7 +152,19 @@ test-uki name cert:
             esp=$(part LABEL EFI-SYSTEM)
             [[ -n $esp ]] || { echo "no EFI-SYSTEM on $dev" >&2; exit 1; }
             mount "$esp" /run/esp
-            /usr/libexec/shim-update /run/esp'
+            /usr/libexec/shim-update /run/esp
+            [[ -n $0 ]] || exit 0
+            # as an install of a machine does: its confext in place, & the folder the early merge needs, labelled
+            root=$(part TYPE ext4)
+            [[ -n $root ]] || { echo "no ext4 root on $dev" >&2; exit 1; }
+            mkdir /run/root && mount "$root" /run/root
+            trap "umount /run/root /run/esp 2> /dev/null || true; losetup -d $dev" EXIT
+            var=$(find /run/root/state/os -mindepth 2 -maxdepth 2 -type d -name var | head -1)
+            [[ -d $var ]] || { echo "no state/os/*/var on $root" >&2; exit 1; }
+            install -D -m 0644 "/work/$0" "$var/lib/confexts/$0"
+            install -d -m 0755 "$var/lib/extensions.mutable/etc"
+            chcon system_u:object_r:var_lib_t:s0 "$var/lib/confexts" "$var/lib/confexts/$0" "$var/lib/extensions.mutable"
+            chcon system_u:object_r:etc_t:s0 "$var/lib/extensions.mutable/etc"' "$confext"
 
     tools=localhost/novatron-uki-test
     {{ podman }} build -q -t "$tools" - > /dev/null << 'EOT'
@@ -155,9 +173,10 @@ test-uki name cert:
     EOT
     code=/usr/share/edk2/ovmf/OVMF_CODE_4M.secboot.qcow2 vars=/usr/share/edk2/ovmf/OVMF_VARS_4M.secboot.qcow2 format=qcow2
     [[ -e $code ]] || code=/usr/share/OVMF/OVMF_CODE_4M.ms.fd vars=/usr/share/OVMF/OVMF_VARS_4M.ms.fd format=raw
-    {{ podman }} run --rm --security-opt label=disable -v "$(dirname "$vars"):/fw:ro" -v "$work/mok.der:/mok.der:ro" "$tools" \
-        bash -c 'virt-fw-vars -i "/fw/$1" -o /tmp/vars --set-true SecureBootEnable \
-            --add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 /mok.der > /dev/null && cat /tmp/vars' - "${vars##*/}" > "$work/vars"
+    {{ podman }} run --rm --security-opt label=disable -v "$(dirname "$vars"):/fw:ro" -v "$work/mok.der:/mok.der:ro" \
+        -v "$work:/work:ro" "$tools" bash -c 'ext=(); [[ ! -e /work/ext.der ]] || ext=(--add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 /work/ext.der)
+            virt-fw-vars -i "/fw/$1" -o /tmp/vars --set-true SecureBootEnable \
+            --add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 /mok.der "${ext[@]}" > /dev/null && cat /tmp/vars' - "${vars##*/}" > "$work/vars"
     qemu-system-x86_64 -machine q35,accel=kvm,smm=on -global driver=cfi.pflash01,property=secure,value=on \
         -cpu host -smp 2 -m 4096 -display none -serial "file:$work/console" \
         -drive "if=pflash,format=$format,readonly=on,file=$code" -drive "if=pflash,format=$format,file=$work/vars" \
@@ -174,7 +193,7 @@ test-uki name cert:
         kill -0 "$vm" && sleep 2
     done
     run true || { tail -n 60 "$work/console"; echo "boot: no SSH after three minutes" >&2; exit 1; }
-    { echo "TARGET=$repo:{{ version }} NAME={{ name }}"; cat; } << 'EOF' | run bash -s
+    { echo "TARGET=$repo:{{ version }} NAME={{ name }} CONFEXT=$confext"; cat; } << 'EOF' | run bash -s
     fail=0
     check() {
         local what=$1
@@ -192,6 +211,10 @@ test-uki name cert:
     check "it follows the sealed tag" bash -c 'bootc status --format=json | tee /dev/stderr | grep -qF "\"$0\"" ' "$TARGET"
     check "shim starts the MOK's systemd-boot" bash -c 'f=$(bootctl --print-esp-path)/EFI/BOOT; cmp /usr/lib/shim/shimx64.efi $f/BOOTX64.EFI && cmp /usr/lib/shim/systemd-bootx64.efi $f/grubx64.efi'
     [[ $NAME != workstation ]] || check "GDM shows its greeter" pgrep -x gnome-shell
+    if [[ -n $CONFEXT ]]; then
+        check "the machine's confext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-confext-sysroot.service | grep -q "^Finished" && systemd-confext status | grep -q "${0%.raw}"' "$CONFEXT"
+        check "its user exists, with the password from its credential" bash -c 'getent passwd confuser && [ "$(getent shadow confuser | cut -d: -f2)" = "$(cat /etc/credstore/passwd.hashed-password.confuser)" ]'
+    fi
     exit "$fail"
     EOF
 
