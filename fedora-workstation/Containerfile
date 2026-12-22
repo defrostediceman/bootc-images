@@ -65,7 +65,7 @@ networkd=(systemd-networkd.service systemd-networkd.socket systemd-networkd-wait
     systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket)
 systemctl disable "${networkd[@]}"
 systemctl mask "${networkd[@]}"
-systemctl enable NetworkManager.service NetworkManager-wait-online.service gdm.service bluetooth.service
+systemctl enable NetworkManager.service NetworkManager-wait-online.service gdm.service bluetooth.service nm-etc-connections.service
 systemctl set-default graphical.target
 rm -rf /run/dnf /run/mdadm /run/samba /run/selinux-policy /tmp/* /var/log/* /var/cache/* /var/lib/*
 EOF
@@ -81,7 +81,7 @@ for u in systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-
     [ "$(systemctl is-enabled "$u" 2> /dev/null)" = masked ] || { echo "$u is not masked" >&2; exit 1; }
 done
 rpm -q bluez power-profiles-daemon upower > /dev/null
-systemctl -q is-enabled NetworkManager.service gdm.service bluetooth.service
+systemctl -q is-enabled NetworkManager.service gdm.service bluetooth.service nm-etc-connections.service
 fw=/usr/lib/firmware
 ls $fw/intel/iwlwifi/iwlwifi-gl-c0-fm-c0-*.ucode.xz $fw/intel/iwlwifi/iwlwifi-so-a0-gf-a0-*.ucode.xz $fw/intel/ibt-0291-0291.sfi.xz \
     $fw/intel/sof-ipc4/mtl/intel-signed/sof-mtl.ri.xz $fw/intel/sof-ipc4-tplg/sof-mtl-cs42l43-l0-cs35l56-l23.tplg.xz \

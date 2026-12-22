@@ -1,0 +1,13 @@
+[Unit]
+Description=Give NetworkManager the connections in /etc
+After=systemd-tmpfiles-setup.service systemd-confext.service
+Before=NetworkManager.service
+ConditionDirectoryNotEmpty=/etc/NetworkManager/system-connections
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/nm-etc-connections
+
+[Install]
+WantedBy=NetworkManager.service
