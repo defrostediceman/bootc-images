@@ -137,3 +137,5 @@ EOF
 FROM scratch
 COPY --from=signed /tree/usr /usr
 COPY sysexts/nvidia/usr /usr
+
+LABEL org.opencontainers.image.source="https://github.com/defrostediceman/novatron"

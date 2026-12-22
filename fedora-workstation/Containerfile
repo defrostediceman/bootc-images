@@ -91,3 +91,5 @@ ls $fw/intel/iwlwifi/iwlwifi-gl-c0-fm-c0-*.ucode.xz $fw/intel/iwlwifi/iwlwifi-so
 EOF
 
 RUN bootc container lint --fatal-warnings
+
+LABEL org.opencontainers.image.source="https://github.com/defrostediceman/novatron"
