@@ -1,5 +1,5 @@
 #!/bin/bash
-# A disk of this image for one machine: bootc installs it, & the machine's hostname, user, password, SSH keys & files go
+# This image for one machine, on a disk image or straight onto a disk: bootc installs it, & the machine's hostname, user, password, SSH keys & files go
 # into the install's /etc as the drop-ins systemd reads at boot (sysusers.d, tmpfiles.d, credstore), labelled as the
 # policy says. systemd makes the user, its home & the files at the first boot, with SELinux loaded. A signed confext can
 # go in /var/lib/confexts too, merged from the first boot.
@@ -7,11 +7,13 @@
 # Run in the image it installs, which is the builder too:
 #   podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev \
 #       -v /var/lib/containers:/var/lib/containers -v "$PWD:/work" -w /work IMAGE novatron-provision disk x.raw ...
+# or, on the machine itself (from a live USB), install /dev/DISK, which can also seal secrets with its TPM.
 set -euo pipefail
 
 usage() {
     cat << 'USAGE'
 novatron-provision disk OUT.raw [OPTION]... [-- BOOTC-INSTALL-OPTION...]
+novatron-provision install DEVICE [OPTION]... [-- BOOTC-INSTALL-OPTION...]   (on the machine; --wipe goes after --)
 
   --size SIZE                 the disk's size, if OUT.raw is not there (default 16G)
   --hostname NAME
@@ -22,6 +24,9 @@ novatron-provision disk OUT.raw [OPTION]... [-- BOOTC-INSTALL-OPTION...]
                               the user's SSH keys; each may be given more than once
   --file PATH=SOURCE[:MODE]   a file in /etc or /var, made at boot if it is not there (mode 0644 by default)
   --confext FILE.raw          a signed confext, in /var/lib/confexts
+  --var-tree DIR              DIR's contents copied into /var, labelled, such as lib/stowah & lib/confexts
+  --seal NAME=FILE            install only: FILE sealed with this machine's TPM, as the credential NAME in
+                              /etc/credstore.encrypted; FILE is read & left as it is
 USAGE
 }
 fail() {
@@ -30,13 +35,13 @@ fail() {
 }
 readable() { [[ -f $1 && -r $1 ]] || fail "cannot read $1 (only what is mounted in the container can be read)"; }
 
-[[ ${1:-} == disk && -n ${2:-} ]] || {
+[[ ${1:-} =~ ^(disk|install)$ && -n ${2:-} ]] || {
     usage >&2
     exit 2
 }
-out=$2
+mode=$1 out=$2
 shift 2
-size=16G hostname="" user="" uid="" groups="" hash="" keys=() files=() confexts=() extra=()
+size=16G hostname="" user="" uid="" groups="" hash="" keys=() files=() confexts=() trees=() seals=() extra=()
 while (($#)); do
     case $1 in
         --)
@@ -63,6 +68,8 @@ while (($#)); do
             ;;
         --file) files+=("$2") ;;
         --confext) confexts+=("$2") ;;
+        --var-tree) trees+=("$2") ;;
+        --seal) seals+=("$2") ;;
         *) fail "unknown option $1" ;;
     esac
     shift 2
@@ -87,25 +94,39 @@ for f in "${files[@]}"; do
     [[ /${BASH_REMATCH[1]}/ != */../* ]] || fail "bad path in --file $f"
     readable "${BASH_REMATCH[3]}"
 done
+for t in "${trees[@]}"; do [[ -d $t ]] || fail "no folder $t"; done
+((${#seals[@]} == 0)) || [[ $mode == install ]] || fail "--seal needs install: a disk image has no TPM of its machine"
+for x in "${seals[@]}"; do
+    [[ $x =~ ^[a-zA-Z0-9_.-]+=.+$ ]] || fail "bad --seal $x: NAME=FILE"
+    readable "${x#*=}"
+done
+((${#seals[@]} == 0)) || [[ -e /dev/tpmrm0 ]] || fail "no TPM: --seal needs /dev/tpmrm0 (-v /dev:/dev)"
 for c in "${confexts[@]}"; do
     [[ $c == *.raw ]] || fail "a confext is a .raw: $c"
     readable "$c"
 done
 
-[[ -e $out ]] || truncate -s "$size" "$out"
-bootc install to-disk --composefs-backend --generic-image --via-loopback "${extra[@]}" "$out"
-
-dev=$(losetup -fP --show "$out")
+if [[ $mode == disk ]]; then
+    [[ -e $out ]] || truncate -s "$size" "$out"
+    bootc install to-disk --composefs-backend --generic-image --via-loopback "${extra[@]}" "$out"
+    dev=$(losetup -fP --show "$out")
+else
+    [[ -b $out ]] || fail "$out is not a disk"
+    ! findmnt -rno SOURCE | grep -q "^$out" || fail "$out is in use"
+    bootc install to-disk --composefs-backend "${extra[@]}" "$out"
+    udevadm settle || true
+    dev=$out
+fi
 mnt=$(mktemp -d)
 cleanup() {
     umount -q "$mnt/esp" "$mnt/root" 2> /dev/null || true
-    losetup -d "$dev" || true
+    [[ $mode == install ]] || losetup -d "$dev" || true
 }
 trap cleanup EXIT
 mkdir "$mnt/esp" "$mnt/root"
 # only this disk's partitions, probed: blkid -t looks at every disk when none match
 esp="" root=""
-for p in "$dev"p*; do
+for p in $(lsblk -lnpo NAME,TYPE "$dev" | awk '$2 == "part" { print $1 }'); do
     if [[ $(blkid -p -s LABEL -o value "$p") == EFI-SYSTEM ]]; then
         esp=$p
     elif [[ -z $root ]] && mount -o ro "$p" "$mnt/root" 2> /dev/null; then
@@ -125,6 +146,18 @@ etc=${deploys[0]}
 var=$(readlink -f "${etc%/etc}/var")
 [[ -d $var && $var == "$mnt/root/"* ]] || fail "no var for the deployment on $root"
 
+# SRC's contents into DEST: folders already there keep their owner & mode, which cp -a would give SRC's
+merge() {
+    local e
+    for e in "$1"/* "$1"/.[!.]*; do
+        [[ -e $e || -L $e ]] || continue
+        if [[ -d $e && ! -L $e && -d $2/${e##*/} && ! -L $2/${e##*/} ]]; then
+            merge "$e" "$2/${e##*/}"
+        else
+            cp -a --no-preserve=context "$e" "$2/"
+        fi
+    done
+}
 # a file in the install's /etc, labelled as the image's policy labels that path
 put() {
     local path=$1 mode=$2
@@ -155,11 +188,31 @@ for f in "${files[@]}"; do
 done
 [[ -z $tmpfiles ]] || printf '%s' "$tmpfiles" | put tmpfiles.d/50-novatron-provision.conf 0644
 
+if ((${#seals[@]})); then
+    install -d -m 0700 "$etc/credstore.encrypted"
+    chcon "$(matchpathcon -n /etc/credstore.encrypted)" "$etc/credstore.encrypted"
+    for x in "${seals[@]}"; do
+        # no PCRs: they differ between the live system & the install; reseal on the machine to bind them
+        systemd-creds encrypt --with-key=tpm2 --tpm2-pcrs= --name="${x%%=*}" "${x#*=}" - |
+            put "credstore.encrypted/${x%%=*}" 0600
+    done
+fi
+for t in "${trees[@]}"; do
+    merge "$t" "$var"
+    # labelled as the policy labels each path under /var
+    (cd "$t" && find . -mindepth 1 -printf '%P\n') | while read -r p; do
+        chcon -h "$(matchpathcon -n "/var/$p")" "$var/$p"
+    done
+done
 if ((${#confexts[@]})); then
-    install -d -m 0755 "$var/lib/confexts" "$var/lib/extensions.mutable/etc"
+    install -d -m 0755 "$var/lib/confexts"
     for c in "${confexts[@]}"; do install -m 0644 "$c" "$var/lib/confexts/${c##*/}"; done
-    # the first boot merges it in the initramfs only if this exists, labelled: SELinux is not loaded there
-    chcon -R system_u:object_r:var_lib_t:s0 "$var/lib/confexts" "$var/lib/extensions.mutable"
+    chcon -R system_u:object_r:var_lib_t:s0 "$var/lib/confexts"
+fi
+if [[ -d $var/lib/confexts ]]; then
+    # the first boot merges a confext in the initramfs only if this exists, labelled: SELinux is not loaded there
+    install -d -m 0755 "$var/lib/extensions.mutable/etc"
+    chcon system_u:object_r:var_lib_t:s0 "$var/lib/extensions.mutable"
     chcon system_u:object_r:etc_t:s0 "$var/lib/extensions.mutable/etc"
 fi
 echo "novatron-provision: $out"

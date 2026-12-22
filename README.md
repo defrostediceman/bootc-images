@@ -28,6 +28,11 @@ The minimal Fedora bootc system, changed in these ways:
   until there is an `/etc/stowah.toml`. If a merge fails, the machine boots with its plain `/etc`, so keep a way in that
   does not depend on a confext. Only [signed extensions](#signed-extensions) merge.
 - It adds Podman, skopeo, jq, OpenSSH, the QEMU guest agent and `systemd-container`.
+- **Registry login:** a machine's login, sealed as the credential `stowah.registry` in `/etc/credstore.encrypted` (or
+  plain in `/etc/credstore`), is what stowah uses, & also Podman's: `registry-login.service` copies it at boot to root's
+  default `/run/containers/0/auth.json`, & `registry-login@.service` to `$XDG_RUNTIME_DIR/containers/auth.json` for root & each
+  member of `wheel` as they log in, which is where Podman looks in a session, `run0` too (wheel can open it through `run0` anyway). So the plain login is only ever in memory,
+  & one from `podman login` is kept. Anyone it reaches can read every private package the token can.
 - `bootc-fetch-apply-updates.timer` works on composefs, where the stock one is always skipped. It is not enabled: turned on as it is, it updates and reboots an hour after boot and every eight
   hours. Give it your own schedule first.
 - SSH takes keys only.
@@ -132,7 +137,12 @@ podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -
   from there, as anyone can edit it, & the target's TPM is not there to encrypt them for.
 - The password goes in only as a hash. A secret, such as a registry login, is sealed on the machine after its first
   boot, with its own TPM.
-- `--confext FILE.raw` puts a signed confext in place, ready to merge at the first boot (see below).
+- `--confext FILE.raw` puts a signed confext in place, ready to merge at the first boot (see below), & `--var-tree DIR`
+  copies a folder into `/var`, labelled, such as what stowah fetched on a machine's previous install.
+- On the machine itself, from a live USB, `novatron-provision install /dev/DISK ... -- --wipe` installs straight onto
+  its disk, & `--seal NAME=FILE` also seals a secret with its TPM into `/etc/credstore.encrypted`, such as stowah's
+  `stowah.registry` login. It is sealed without PCRs, which differ between the live system & the install; reseal it on
+  the machine to bind it to its Secure Boot state.
 
 ### Installing a machine with a confext
 

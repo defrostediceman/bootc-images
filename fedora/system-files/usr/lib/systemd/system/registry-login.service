@@ -1,0 +1,13 @@
+[Unit]
+Description=Podman registry login for root, from the sealed credential
+ConditionPathExists=|/etc/credstore.encrypted/stowah.registry
+ConditionPathExists=|/etc/credstore/stowah.registry
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ImportCredential=stowah.registry
+ExecStart=/usr/libexec/registry-login boot
+
+[Install]
+WantedBy=multi-user.target
