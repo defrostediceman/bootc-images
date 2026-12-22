@@ -1,11 +1,13 @@
 #!/bin/bash
 # NetworkManager saves connections to /var & reads /run too: the ones a confext ships in /etc go to /run as root-only
-# copies, as it ignores any other. One changed in Settings was saved to /var under its name, & that one is kept.
+# copies, as it ignores any other. One changed in Settings was saved to /var, with its uuid, & that one is kept.
 set -euo pipefail
 etc=/etc/NetworkManager/system-connections var=/var/lib/NetworkManager/system-connections
 run=/run/NetworkManager/system-connections
 
 for f in "$etc"/*.nmconnection; do
     [[ -e $f ]] || continue
+    uuid=$(sed -n 's/^uuid=//p' "$f" | head -1)
+    [[ -z $uuid ]] || ! grep -qsxF "uuid=$uuid" "$var"/*.nmconnection || continue
     [[ -e $var/${f##*/} ]] || install -m 0600 "$f" "$run/"
 done
