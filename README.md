@@ -27,12 +27,13 @@ The minimal Fedora bootc system, changed in these ways:
   `/var/lib/extensions.mutable/etc`. [stowah](https://github.com/defrostediceman/stowah) fetches them, and does nothing
   until there is an `/etc/stowah.toml`. If a merge fails, the machine boots with its plain `/etc`, so keep a way in that
   does not depend on a confext. Only [signed extensions](#signed-extensions) merge.
-- It adds Podman, skopeo, jq, OpenSSH, the QEMU guest agent and `systemd-container`.
+- It adds Podman, skopeo, jq, OpenSSH, smartmontools, the QEMU guest agent and `systemd-container`.
 - **Registry login:** a machine's login, sealed as the credential `stowah.registry` in `/etc/credstore.encrypted` (or
   plain in `/etc/credstore`), is what stowah uses, & also Podman's: `registry-login.service` copies it at boot to root's
-  default `/run/containers/0/auth.json`, & `registry-login@.service` to `$XDG_RUNTIME_DIR/containers/auth.json` for root & each
-  member of `wheel` as they log in, which is where Podman looks in a session, `run0` too (wheel can open it through `run0` anyway). So the plain login is only ever in memory,
-  & one from `podman login` is kept. Anyone it reaches can read every private package the token can.
+  default `/run/containers/0/auth.json`, & `registry-login@.service` to `$XDG_RUNTIME_DIR/containers/auth.json` for root
+  & each member of `wheel` as they log in, which is where Podman looks in a session, `run0`'s too (wheel can open it
+  through `run0` anyway). So the plain login is only ever in memory, & one from `podman login` is kept. Anyone it
+  reaches can read every private package the token can.
 - `bootc-fetch-apply-updates.timer` works on composefs, where the stock one is always skipped. It is not enabled: turned on as it is, it updates and reboots an hour after boot and every eight
   hours. Give it your own schedule first.
 - SSH takes keys only.
@@ -65,6 +66,11 @@ Files. They come from Flatpak or sysexts.
   confext can still ship connections in `/etc/NetworkManager/system-connections`: `nm-etc-connections` copies them to
   `/run` at boot, root-only as NetworkManager wants, unless one was changed on the machine & saved to `/var`.
 - UPower & power-profiles-daemon for the battery & power modes, & BlueZ for Bluetooth.
+- fprintd, with authselect's `with-fingerprint`: where there is a reader, enrol a finger in Settings → Users, & GDM, the
+  lock screen & `run0` take it as well as the password.
+- YubiKeys & other FIDO keys: `pam-u2f` with authselect's `with-pam-u2f`, so a key registered with
+  `pamu2fcfg > ~/.config/Yubico/u2f_keys` logs in & unlocks `run0` too; `pcscd` (socket-activated), OpenSC & `ykman`
+  for smart-card use. `bash-completion` for the shell.
 - PipeWire & WirePlumber, with PipeWire's PulseAudio server, which GNOME's sound settings use.
 - Flatpak, with Flathub as a system remote, from `/usr/share/flatpak/remotes.d`.
 - Adwaita Sans, GNOME's interface font, & Noto Sans.

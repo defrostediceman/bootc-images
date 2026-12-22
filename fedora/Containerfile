@@ -11,12 +11,12 @@ EOF
 
 RUN <<'EOF'
 set -euo pipefail
-commit=abdcf05fe46d57c1ddc21a98858c3533b552398c
+commit=6f040c7651ed8ecc3ea3013443ef007c910443c7
 mkdir /tmp/s && cd /tmp/s
 curl -fsSL --retry 3 --remote-name-all \
     "https://raw.githubusercontent.com/defrostediceman/stowah/$commit/{stowah,systemd/stowah.service,systemd/stowah.timer}"
 sha256sum -c <<SUMS
-8d42dfd4d42d8b28d28ee7f5218b60ea0c043b0ca8cd672a3a72e2de4259f869  stowah
+8832239284695e73e58feb025262c271e74d639cbd2678a4ceb81790993596bd  stowah
 36b9a1710199b459eafbe6726e425ba61ebcefd5426b76cce6de76ec747fcd80  stowah.service
 6b603931b9c0fa503c03f9ecc5f01766f86f62e8c730b998ad026a1e6106cc08  stowah.timer
 SUMS
@@ -61,7 +61,7 @@ set -euo pipefail
 dnf -y upgrade bootc
 dnf -y install --setopt=install_weak_deps=False \
     dracut e2fsprogs efibootmgr hostname iproute jq less mokutil nftables openssh-server podman \
-    policycoreutils polkit qemu-guest-agent selinux-policy-targeted skopeo systemd-boot-unsigned \
+    policycoreutils polkit qemu-guest-agent selinux-policy-targeted skopeo smartmontools systemd-boot-unsigned \
     systemd-container systemd-networkd systemd-resolved tzdata vim-minimal
 dnf clean all
 
@@ -75,7 +75,7 @@ done
 semodule -i /usr/share/selinux/packages/run0.cil
 systemctl enable sshd systemd-networkd systemd-resolved systemd-timesyncd stowah.service stowah.timer \
     confext-unmerge shim-update registry-login
-rm -rf /boot/efi /run/dnf /var/log/* /var/cache/* /var/lib/*
+rm -rf /boot/efi /run/dnf /run/selinux-policy /var/log/* /var/cache/* /var/lib/*
 EOF
 
 # The policy install above breaks the /var/home alias, & with it console & Cockpit logins.
