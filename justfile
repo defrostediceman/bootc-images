@@ -1,12 +1,12 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 registry := env("REGISTRY", "ghcr.io/defrostediceman")
-image := registry + "/fedora-bootc"
+image := registry + "/novatron/fedora/server"
 version := "45"
 export TEST_IMAGE := env("TEST_IMAGE", "localhost/fedora-bootc:" + version)
-workstation := registry + "/fedora-bootc-workstation"
+workstation := registry + "/novatron/fedora/workstation"
 export WORKSTATION_IMAGE := env("WORKSTATION_IMAGE", "localhost/fedora-bootc-workstation:" + version)
-sysexts := registry + "/fedora-bootc-sysext"
+sysexts := registry + "/novatron/fedora/sysext"
 
 # The actions' branch the nvidia sysext is packed & signed with: main, once its ext recipes are merged
 actions_ref := "main"
