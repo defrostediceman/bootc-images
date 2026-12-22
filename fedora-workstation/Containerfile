@@ -1,0 +1,89 @@
+# The Fedora base with a minimal GNOME: GDM, the shell & Settings, NetworkManager, PipeWire & Flatpak. No applications:
+# they come from Flatpak or sysexts, & firmware for laptops. The kernel stays the base's, so its sysexts merge here too.
+ARG BASE=localhost/fedora-bootc:45
+FROM ${BASE}
+
+COPY system-files/ /
+
+RUN <<'EOF'
+set -euo pipefail
+kver=$(ls /usr/lib/modules)
+kernel=$(rpm -qa 'kernel*' | sort)
+sums=$(find "/usr/lib/modules/$kver" -type f ! -name initramfs.img -print0 | sort -z | xargs -0 sha256sum; sha256sum /usr/lib/os-release)
+files() { lsinitrd "$1" | awk '/^[-dlcbps][-rwxsStT]{9} / { print $9 }' | sort -u; }
+files "/usr/lib/modules/$kver/initramfs.img" > /tmp/initrd-base
+rpm -qa | sort > /tmp/before
+
+case $(uname -m) in
+    x86_64) ucode=microcode_ctl ;;
+    *) ucode= ;;
+esac
+dnf -y install --setopt=install_weak_deps=False \
+    adwaita-sans-fonts flatpak gdm gnome-control-center gnome-shell NetworkManager NetworkManager-wifi \
+    pipewire-pulseaudio power-profiles-daemon upower \
+    alsa-sof-firmware alsa-ucm amd-ucode-firmware bluez cirrus-audio-firmware intel-audio-firmware intel-gpu-firmware \
+    intel-npu-firmware intel-vsc-firmware iwlbluetooth-firmware iwlwifi-mld-firmware iwlwifi-mvm-firmware linux-firmware \
+    realtek-firmware wireless-regdb $ucode
+dnf clean all
+
+[ "$(ls /usr/lib/modules)" = "$kver" ] && [ "$(rpm -qa 'kernel*' | sort)" = "$kernel" ] || { echo "the kernel is not the base's" >&2; exit 1; }
+sha256sum -c --quiet <<< "$sums" || { echo "the kernel, its modules or os-release are not the base's" >&2; exit 1; }
+rpm -qa | sort | comm -23 /tmp/before - | grep . && { echo "base packages were removed or changed, above" >&2; exit 1; }
+du -sh "/usr/lib/modules/$kver/initramfs.img"
+dracut --force --no-hostonly --kver "$kver" "/usr/lib/modules/$kver/initramfs.img"
+du -sh "/usr/lib/modules/$kver/initramfs.img" /usr/lib/firmware
+files "/usr/lib/modules/$kver/initramfs.img" > /tmp/initrd
+comm -23 /tmp/initrd-base /tmp/initrd | grep . && { echo "the initramfs lost what the base's has" >&2; exit 1; }
+if [ "$(uname -m)" = x86_64 ]; then
+    for f in i915.ko i915/mtl_guc_70.bin i915/mtl_huc_gsc.bin i915/mtl_dmc.bin xe.ko xe/lnl_guc_70.bin kernel/x86/microcode/GenuineIntel.bin; do
+        grep -q "$f" /tmp/initrd || { echo "$f is not in the initramfs" >&2; exit 1; }
+    done
+fi
+rpm -q gnome-session-wayland-session xdg-desktop-portal-gnome mesa-dri-drivers wireplumber oo7-daemon
+for p in nautilus ptyxis gnome-terminal gnome-console firefox epiphany gnome-text-editor gnome-software libreoffice-core; do
+    if rpm -q --quiet "$p"; then echo "$p is an application: it comes from Flatpak or a sysext" >&2; exit 1; fi
+done
+
+rpm -qa | sort | comm -13 /tmp/before - > /tmp/added
+systemd-tmpfiles --cat-config | awk '$1 !~ /^#/ { print $2 }' | sort -u > /tmp/covered
+rpm -q --qf '[%{FILENAMES}\t%{FILEMODES:octal}\t%{FILEUSERNAME}\t%{FILEGROUPNAME}\n]' $(< /tmp/added) |
+    awk -F'\t' '$1 ~ /^\/var\// && $2 ~ /^4[0-7]{4}$/ { m = substr($2, length($2) - 3); if (m == "0000") m = "-"
+        printf "d %s %s %s %s -\n", $1, m, $3, $4 }' |
+    sort -u -k2,2 | awk 'NR == FNR { c[$1]; next } !($2 in c)' /tmp/covered - > /usr/lib/tmpfiles.d/workstation-var.conf
+sysusers=$(systemd-sysusers --cat-config)
+while read -r _ path _ user group _; do
+    for n in "$user" "$group"; do
+        [ "$n" = root ] || grep -qE "^[ug]!? +$n " <<< "$sysusers" || { echo "$path: $n has no sysusers.d entry" >&2; exit 1; }
+    done
+done < /usr/lib/tmpfiles.d/workstation-var.conf
+
+networkd=(systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service systemd-networkd-resolve-hook.socket
+    systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket)
+systemctl disable "${networkd[@]}"
+systemctl mask "${networkd[@]}"
+systemctl enable NetworkManager.service NetworkManager-wait-online.service gdm.service bluetooth.service
+systemctl set-default graphical.target
+rm -rf /run/dnf /run/mdadm /run/samba /run/selinux-policy /tmp/* /var/log/* /var/cache/* /var/lib/*
+EOF
+
+RUN <<'EOF'
+set -euo pipefail
+matchpathcon /var/home/a | grep -q ':user_home_dir_t:'
+grep -qx 'dns=systemd-resolved' /usr/lib/NetworkManager/conf.d/50-resolved.conf
+matchpathcon /var/lib/extensions.mutable/etc/shadow | grep -q ':shadow_t:'
+grep -qx 'path=/var/lib/NetworkManager/system-connections' /usr/lib/NetworkManager/conf.d/60-keyfile.conf
+for u in systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-online.service systemd-networkd-resolve-hook.socket \
+    systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket; do
+    [ "$(systemctl is-enabled "$u" 2> /dev/null)" = masked ] || { echo "$u is not masked" >&2; exit 1; }
+done
+rpm -q bluez power-profiles-daemon upower > /dev/null
+systemctl -q is-enabled NetworkManager.service gdm.service bluetooth.service
+fw=/usr/lib/firmware
+ls $fw/intel/iwlwifi/iwlwifi-gl-c0-fm-c0-*.ucode.xz $fw/intel/iwlwifi/iwlwifi-so-a0-gf-a0-*.ucode.xz $fw/intel/ibt-0291-0291.sfi.xz \
+    $fw/intel/sof-ipc4/mtl/intel-signed/sof-mtl.ri.xz $fw/intel/sof-ipc4-tplg/sof-mtl-cs42l43-l0-cs35l56-l23.tplg.xz \
+    $fw/cirrus/cs35l56-b0-dsp1-misc-1028*.wmfw.xz $fw/intel/vsc/ivsc_pkg_*.bin.xz $fw/regulatory.db \
+    /usr/share/alsa/ucm2/codecs/cs35l56/init.conf > /dev/null
+[ "$(systemctl get-default)" = graphical.target ]
+EOF
+
+RUN bootc container lint --fatal-warnings

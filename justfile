@@ -4,6 +4,8 @@ registry := env("REGISTRY", "ghcr.io/defrostediceman")
 image := registry + "/fedora-bootc"
 version := "45"
 export TEST_IMAGE := env("TEST_IMAGE", "localhost/fedora-bootc:" + version)
+workstation := registry + "/fedora-bootc-workstation"
+export WORKSTATION_IMAGE := env("WORKSTATION_IMAGE", "localhost/fedora-bootc-workstation:" + version)
 sysexts := registry + "/fedora-bootc-sysext"
 
 # The actions' branch the nvidia sysext is packed & signed with: main, once its ext recipes are merged
@@ -20,6 +22,11 @@ default:
 build *args:
     {{ podman }} build --pull=newer --cap-add=all --device /dev/fuse --security-opt label=disable {{ args }} \
         -t {{ TEST_IMAGE }} -f fedora/Containerfile fedora
+
+# Build the workstation on the built image; ARGS go to podman
+build-workstation *args:
+    {{ podman }} build --security-opt label=disable --build-arg BASE={{ TEST_IMAGE }} {{ args }} \
+        -t {{ WORKSTATION_IMAGE }} -f fedora-workstation/Containerfile fedora-workstation
 
 # Install the built image to a disk, boot it in a VM with & without Secure Boot, & check it over SSH
 test:
@@ -402,6 +409,168 @@ test:
     reboot
     checks "$recovered"
 
+# Check the built workstation against the built image, with no VM: it has the same kernel, modules, os-release &
+# extension policy, so what merges on the base, such as its kernel's nvidia sysext, merges on the workstation too. Its
+# initramfs is its own, with graphics firmware, but holds all that the base's does.
+workstation-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    same() {
+        {{ podman }} run --rm "$1" bash -c 'shopt -s nullglob; ls /usr/lib/modules; rpm -qa "kernel*" | sort
+            find /usr/lib/modules -type f ! -name initramfs.img -print0 | sort -z | xargs -0 sha256sum
+            sha256sum /usr/lib/os-release /usr/lib/systemd/{sysext,confext}.conf.d/* /usr/lib/verity.d/*'
+    }
+    initrd() {
+        {{ podman }} run --rm "$1" bash -c 'lsinitrd /usr/lib/modules/*/initramfs.img' | awk '/^[-dlcbps][-rwxsStT]{9} / { print $9 }' | sort -u
+    }
+    diff <(same {{ TEST_IMAGE }}) <(same {{ WORKSTATION_IMAGE }}) ||
+        { echo "the workstation's kernel, modules, os-release or extension policy is not its base's" >&2; exit 1; }
+    lost=$(comm -23 <(initrd {{ TEST_IMAGE }}) <(initrd {{ WORKSTATION_IMAGE }}))
+    [[ -z $lost ]] || { echo "the workstation's initramfs lacks what the base's has: $lost" >&2; exit 1; }
+    echo "ok   the workstation has its base's kernel, modules, os-release & extension policy, & its initramfs all the base's has"
+    {{ podman }} image inspect -f '{{{{.Size}}' {{ TEST_IMAGE }} {{ WORKSTATION_IMAGE }} |
+        { read -r base; read -r ws; echo "note size: the base $((base >> 20)) MiB, the workstation $((ws >> 20)) MiB"; }
+
+# Install the built workstation to a disk, boot it in a VM & check it over SSH. Each RAW CERT given, such as the
+# nvidia sysext of the base's kernel, is refused until CERT is trusted, & then merges.
+[positional-arguments]
+test-workstation *exts:
+    #!/usr/bin/env bash
+    # shellcheck disable=SC2016
+    set -euo pipefail
+
+    read -r -d '' lib << 'EOF' || true
+    fail=0
+    check() {
+        local what=$1
+        shift
+        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
+            echo "FAIL $what"
+            sed 's/^/       /' /tmp/out
+            fail=1
+        fi
+    }
+    settled() {
+        systemctl is-system-running --wait
+        local failed
+        failed=$(systemctl --failed --no-legend --plain)
+        echo "$failed"
+        [[ -z $failed ]]
+    }
+    EOF
+
+    read -r -d '' booted << 'EOF' || true
+    check "no failed units" settled
+    check "SELinux enforces" test "$(getenforce)" = Enforcing
+    check "the kernel is the base's" test "$(uname -r)" = "$KVER"
+    check "& the os-release names it as its SYSEXT_LEVEL" grep -qx "SYSEXT_LEVEL=$KVER" /usr/lib/os-release
+    check "it boots to the graphical target" bash -c '[ "$(systemctl get-default)" = graphical.target ] && systemctl is-active graphical.target'
+    # GDM's greeter runs as gdm, or as a gdm-greeter user of its own
+    greeter() {
+        systemctl is-active gdm || return 1
+        local pid
+        for _ in {1..60}; do
+            for pid in $(pgrep -x gnome-shell); do [[ $(ps -o user= -p "$pid") == gdm* ]] && return; done
+            sleep 2
+        done
+        pgrep -a -f 'gdm|gnome|mutter|wayland' | while read -r p _; do ps -o user:20=,args= -p "$p"; done
+        journalctl -b -o cat --no-pager -u gdm _COMM=gnome-shell _COMM=gdm-wayland-session | tail -n 30
+        return 1
+    }
+    check "GDM shows its greeter" greeter
+    dev=$(nmcli -g DEVICE,TYPE device | awk -F: '$2 == "ethernet" { print $1; exit }')
+    check "NetworkManager owns the wired link" bash -c "systemctl is-active NetworkManager && [ \"\$(nmcli -g GENERAL.STATE device show '$dev')\" = '100 (connected)' ]"
+    check "networkd does not run" bash -c '! systemctl is-active systemd-networkd.service systemd-networkd-resolve-hook.socket systemd-networkd-varlink.socket && ! pgrep -x systemd-networkd'
+    check "resolved has NetworkManager's DNS" bash -c "resolvectl dns '$dev' | grep -q '[0-9]' && resolvectl query dl.flathub.org"
+    check "Flathub is a remote" bash -c 'flatpak remotes --system --columns=name | grep -qx flathub'
+    check "& Flatpak reads it" bash -c 'flatpak remote-ls --system flathub --app --columns=application | grep -qx org.mozilla.firefox'
+    check "only signed sysexts merge" grep -qx 'ImagePolicy=root=signed+absent:usr=signed+absent' /usr/lib/systemd/sysext.conf.d/60-signed.conf
+    check "& confexts" grep -qx 'ImagePolicy=root=signed+absent' /usr/lib/systemd/confext.conf.d/60-signed.conf
+    check "no extension is trusted that the base does not trust" test ! -e /etc/verity.d -a ! -e /run/verity.d
+    EOF
+
+    # each image in /var/tmp/ext, with its certificate beside it as NAME.crt: one the image already trusts, as on main,
+    # merges at once
+    read -r -d '' with_exts << 'EOF' || true
+    merged() { test -e "/usr/lib/extension-release.d/extension-release.$1"; }
+    trusted() { local c; for c in /usr/lib/verity.d/*.crt; do cmp -s "$c" "$1" && return; done; return 1; }
+    for raw in /var/tmp/ext/*.raw; do
+        f=${raw##*/} rel=$(systemd-dissect --image-policy='*' --list "$raw" | grep -m1 'extension-release\.d/extension-release\.')
+        name=${rel##*/extension-release.}
+        # linked, not copied: /run is small
+        mkdir -p /run/extensions && ln -sf "$raw" "/run/extensions/$f"
+        systemd-sysext refresh
+        if trusted "${raw%.raw}.crt"; then echo "note $name is signed for a certificate the image trusts"; else
+            check "$name is refused while its certificate is not trusted" bash -c "! test -e /usr/lib/extension-release.d/extension-release.$name"
+        fi
+        install -D -m 0644 "${raw%.raw}.crt" "/run/verity.d/${f%.raw}.crt"
+        systemd-sysext refresh
+        check "& merges once it is" merged "$name"
+        case $name in
+            nvidia-*) check "its modules are this kernel's" bash -c 'modinfo -n nvidia_rs | tee /dev/stderr | grep -q "/modules/$(uname -r)/extra/nvdriver/nvidia_rs.ko"' ;;
+        esac
+        rm -f "/run/extensions/$f" "/run/verity.d/${f%.raw}.crt"
+        systemd-sysext refresh
+    done
+    check "no failed units after" settled
+    EOF
+
+    exts=("$@")
+    (( ${#exts[@]} % 2 == 0 )) || { echo "test-workstation: give each RAW with its CERT" >&2; exit 1; }
+    image=$WORKSTATION_IMAGE port=${PORT:-2222}
+    work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" boot.XXXXXX)
+    vm=
+    cleanup() {
+        [[ -z $vm ]] || kill "$vm" 2> /dev/null || true
+        sudo rm -rf "${work:?}"
+    }
+    trap cleanup EXIT
+
+    kver=$(sudo env -u XDG_RUNTIME_DIR podman run --rm "$TEST_IMAGE" ls /usr/lib/modules)
+    ssh-keygen -q -t ed25519 -N '' -f "$work/key"
+    truncate -s 16G "$work/disk.raw"
+    sudo env -u XDG_RUNTIME_DIR podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
+        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "$image" \
+        bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check \
+        --root-ssh-authorized-keys /work/key.pub --karg console=ttyS0,115200n8 --via-loopback /work/disk.raw
+    [[ -O $work/disk.raw ]] || { echo "boot: bootc replaced $work/disk.raw" >&2; exit 1; }
+
+    code=/usr/share/edk2/ovmf/OVMF_CODE_4M.qcow2 vars=/usr/share/edk2/ovmf/OVMF_VARS_4M.qcow2 format=qcow2
+    [[ -e $code ]] || code=/usr/share/OVMF/OVMF_CODE_4M.fd vars=/usr/share/OVMF/OVMF_VARS_4M.fd format=raw
+    cp "$vars" "$work/vars"
+    qemu-system-x86_64 -machine q35,accel=kvm -cpu host -smp 2 -m 4096 -display none -serial "file:$work/console" \
+        -drive "if=pflash,format=$format,readonly=on,file=$code" -drive "if=pflash,format=$format,file=$work/vars" \
+        -drive if=virtio,format=raw,file="$work/disk.raw" -device virtio-rng-pci \
+        -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22" &
+    vm=$!
+
+    run() {
+        ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
+            -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
+    }
+    for ((i = 0; i < 90; i++)); do
+        run true 2> /dev/null && break
+        kill -0 "$vm" && sleep 2
+    done
+    run true || { tail -n 60 "$work/console"; echo "boot: no SSH after three minutes" >&2; exit 1; }
+    checks() {
+        printf '%s\n' "$lib" "$1" 'exit "$fail"' | run bash -s || {
+            run journalctl -b -p warning --no-pager | tail -n 40
+            exit 1
+        }
+    }
+    checks "KVER=$kver
+    $booted"
+    (( ${#exts[@]} )) || exit 0
+    run 'mkdir -p /var/tmp/ext'
+    for ((i = 0; i < ${#exts[@]}; i += 2)); do
+        f=${exts[i]##*/}
+        run "cat > /var/tmp/ext/$f" < "${exts[i]}"
+        run "cat > /var/tmp/ext/${f%.raw}.crt" < "${exts[i + 1]}"
+    done
+    checks "$with_exts"
+
 # The nvidia sysext's version, for the built image: its kernel, then a hash of sysexts/nvidia/
 nvidia-version:
     #!/usr/bin/env bash
@@ -539,40 +708,48 @@ _actions:
 lint:
     #!/usr/bin/env bash
     set -euo pipefail
-    trap 'rm -f .test.sh .checks-*.sh' EXIT
+    trap 'rm -f .test.sh .test-workstation.sh .checks-*.sh' EXIT
     {{ just_executable() }} --show test | sed '1,/^test:$/d; s/^    //' > .test.sh
+    {{ just_executable() }} --show test-workstation | sed '1,/^test-workstation /d; s/^    //' > .test-workstation.sh
     # The checks run on the machine, so lint each as the script it becomes there.
     bash -c "$(sed '/^image=/,$d' .test.sh)"'
         for v in on_first_boot with_secure_boot with_confext with_signed_extensions at_boot recovered; do
             printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
         done'
+    bash -c "$(sed '/^exts=/,$d' .test-workstation.sh)"'
+        for v in booted with_exts; do
+            printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-workstation-$v.sh"
+        done'
     shellcheck="{{ podman }} run --rm --security-opt label=disable -v $PWD:/src:ro -w /src
         docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
-    $shellcheck .test.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
+    $shellcheck .test.sh .test-workstation.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
         sysexts/nvidia/usr/libexec/nvidia-cdi-generate
     $shellcheck -e SC2016,SC2154,SC2329 .checks-*.sh
 
-# Push this architecture's build as VERSION-COMMIT-ARCH
+# Push this architecture's builds, the base & the workstation, as VERSION-COMMIT-ARCH
 push commit arch:
     {{ podman }} push {{ TEST_IMAGE }} {{ image }}:{{ version }}-{{ commit }}-{{ arch }}
+    {{ podman }} push {{ WORKSTATION_IMAGE }} {{ workstation }}:{{ version }}-{{ commit }}-{{ arch }}
 
-# Join a commit's architectures, sign them with KEY & then move VERSION to them
+# Join a commit's architectures of the base, then of the workstation, sign them with KEY & then move VERSION to them
 publish commit key:
     #!/usr/bin/env bash
     set -euo pipefail
-    list=localhost/fedora-bootc-list staged=docker://{{ image }}:{{ version }}-staged
-    podman manifest rm "$list" 2>/dev/null || true
-    podman manifest create "$list"
-    for arch in amd64 arm64; do podman manifest add "$list" "docker://{{ image }}:{{ version }}-{{ commit }}-$arch"; done
-    podman manifest push --all "$list" "$staged"
     conf=$(mktemp -d)
     trap 'rm -rf "$conf"' EXIT
-    printf 'docker:\n  {{ image }}:\n    use-sigstore-attachments: true\n' > "$conf/r.yaml"
     : > "$conf/pass"
-    # Signed as VERSION while still -staged, so VERSION never points at anything unsigned.
-    skopeo --registries.d "$conf" copy --all --sign-by-sigstore-private-key "{{ key }}" --sign-passphrase-file "$conf/pass" \
-        --sign-identity "{{ image }}:{{ version }}" "$staged" "$staged"
-    skopeo copy --all "$staged" "docker://{{ image }}:{{ version }}"
+    for image in {{ image }} {{ workstation }}; do
+        list=localhost/${image##*/}-list staged=docker://$image:{{ version }}-staged
+        podman manifest rm "$list" 2>/dev/null || true
+        podman manifest create "$list"
+        for arch in amd64 arm64; do podman manifest add "$list" "docker://$image:{{ version }}-{{ commit }}-$arch"; done
+        podman manifest push --all "$list" "$staged"
+        printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$image" > "$conf/r.yaml"
+        # Signed as VERSION while still -staged, so VERSION never points at anything unsigned.
+        skopeo --registries.d "$conf" copy --all --sign-by-sigstore-private-key "{{ key }}" --sign-passphrase-file "$conf/pass" \
+            --sign-identity "$image:{{ version }}" "$staged" "$staged"
+        skopeo copy --all "$staged" "docker://$image:{{ version }}"
+    done
 
 # Push the nvidia sysext RAW, unsigned, as an OCI artifact tagged with the commit
 # Push RAW as the commit's nvidia sysext, unsigned, for the publish job; only if every module in it is signed by
