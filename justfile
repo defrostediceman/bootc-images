@@ -139,7 +139,7 @@ test-uki name cert:
         bash -euo pipefail -c 'dev=$(losetup -fP --show /work/disk.raw)
             trap "umount /run/esp 2> /dev/null || true; losetup -d $dev" EXIT
             mkdir /run/esp
-            mount "$(lsblk -lnpo PATH,PARTLABEL "$dev" | awk "\$2 == \"EFI-SYSTEM\" { print \$1 }")" /run/esp
+            mount "$(blkid -l -o device -t LABEL=EFI-SYSTEM "$dev"p*)" /run/esp
             /usr/libexec/shim-update /run/esp'
 
     tools=localhost/novatron-uki-test
