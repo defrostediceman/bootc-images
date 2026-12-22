@@ -1,0 +1,14 @@
+[Unit]
+Description=Give each regular user subordinate IDs, for rootless containers
+DefaultDependencies=no
+After=systemd-sysusers.service systemd-confext.service
+Before=systemd-user-sessions.service sysinit.target shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/subid-ranges
+
+[Install]
+WantedBy=sysinit.target
