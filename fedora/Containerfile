@@ -75,7 +75,7 @@ done
 semodule -i /usr/share/selinux/packages/run0.cil
 systemctl enable sshd systemd-networkd systemd-resolved systemd-timesyncd stowah.service stowah.timer \
     confext-unmerge shim-update registry-login
-rm -rf /boot/efi /run/dnf /var/log/* /var/cache/* /var/lib/*
+rm -rf /boot/efi /run/dnf /run/selinux-policy /var/log/* /var/cache/* /var/lib/*
 EOF
 
 # The policy install above breaks the /var/home alias, & with it console & Cockpit logins.
