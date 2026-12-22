@@ -140,13 +140,15 @@ test-uki name cert confext="" confext_cert="":
     # the machine's user, its password & SSH key, its hostname & a file, as novatron-provision gives any machine
     openssl passwd -6 -salt novatrontest provision1234 > "$work/hash"
     printf 'provisioned\n' > "$work/file"
+    printf '{"auths":{"registry.example":{"auth":"dGVzdDp0ZXN0"}}}' > "$work/registry"
     mkdir -p "$work/tree/lib/provision-test" && printf 'kept\n' > "$work/tree/lib/provision-test/state"
     ext=()
     [[ -z $confext ]] || ext=(--confext "/work/$confext")
     {{ podman }} run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
         -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "${built%:*}:{{ sealed_tag }}" \
         novatron-provision disk /work/disk.raw --hostname novatron-test --user provtest:1101:wheel \
-        --password-hash-file /work/hash --ssh-key-file /work/key.pub --file /etc/provision-test=/work/file:0640 --var-tree /work/tree "${ext[@]}" \
+        --password-hash-file /work/hash --ssh-key-file /work/key.pub --file /etc/provision-test=/work/file:0640 \
+        --file /etc/credstore/stowah.registry=/work/registry:0600 --var-tree /work/tree "${ext[@]}" \
         -- --allow-missing-verity --skip-fetch-check --target-imgref "$repo:{{ version }}" --root-ssh-authorized-keys /work/key.pub
     [[ -O $work/disk.raw ]] || { echo "boot: bootc replaced $work/disk.raw" >&2; exit 1; }
 
@@ -180,6 +182,10 @@ test-uki name cert confext="" confext_cert="":
     ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no \
         -o UserKnownHostsFile=/dev/null provtest@127.0.0.1 true || { echo "boot: provtest cannot log in with its key" >&2; exit 1; }
     echo "ok   the provisioned user logs in with its SSH key"
+    ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null provtest@127.0.0.1 'cat "$XDG_RUNTIME_DIR/containers/auth.json"' |
+        cmp -s - "$work/registry" || { echo "boot: wheel's podman did not get the registry login" >&2; exit 1; }
+    echo "ok   wheel's podman gets the registry login, in /run"
     { echo "TARGET=$repo:{{ version }} NAME={{ name }} CONFEXT=$confext HASH='$(cat "$work/hash")'"; cat; } << 'EOF' | run bash -s
     fail=0
     check() {
@@ -202,6 +208,7 @@ test-uki name cert confext="" confext_cert="":
     check "the provisioned user, in wheel, with its password" bash -c 'id provtest | grep -q wheel && [ "$(getent shadow provtest | cut -d: -f2)" = "$0" ]' "$HASH"
     check "its home & SSH key, owned & labelled" bash -c 'stat -c "%U %a %C" /var/home/provtest/.ssh/authorized_keys | tee /dev/stderr | grep -qE "^provtest 600 .*:ssh_home_t:"'
     check "the provisioned /var tree, labelled" bash -c 'ls -Z /var/lib/provision-test/state | tee /dev/stderr | grep -q ":var_lib_t:" && grep -qx kept /var/lib/provision-test/state'
+    check "root's podman gets the registry login, in /run" bash -c 'cmp /etc/credstore/stowah.registry /run/containers/0/auth.json && stat -c %a /run/containers/0/auth.json | grep -qx 600'
     check "the provisioned file" bash -c '[ "$(cat /etc/provision-test)" = provisioned ] && stat -c %a /etc/provision-test | grep -qx 640'
     if [[ -n $CONFEXT ]]; then
         check "the machine's confext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-confext-sysroot.service | grep -q "^Finished" && systemd-confext status | grep -q "${0%.raw}"' "$CONFEXT"
