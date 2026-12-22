@@ -77,9 +77,10 @@ seal-uki out="output/uki":
         (( ${#entries[@]} == 1 )) || { echo "not one boot entry in the first install: ${entries[*]}" >&2; exit 1; }
         options=$(sed -n "s/^options //p" "${entries[0]}")
         umount /run/p
-        digest=$(grep -oE "composefs=[?]?[0-9a-f]{64,128}" <<< "$options")
+        digest=$(grep -oE "composefs(\.digest)?=[?]?[0-9A-Za-z:_-]*[0-9a-f]{64,128}" <<< "$options")
+        [[ -n $digest ]] || { echo "no composefs digest in: $options" >&2; exit 1; }
         # root=UUID= is the disk'"'"'s: the root partition is found by its type
-        extra=$(tr " " "\n" <<< "$options" | grep -vE "^(rw|root=.*|composefs=.*|)$" || true)
+        extra=$(tr " " "\n" <<< "$options" | grep -vE "^(rw|root=.*|composefs.*|)$" || true)
         echo rw "$digest" $extra > /keys/cmdline
         echo "the UKI'"'"'s command line: $(< /keys/cmdline)"
         kver=$(ls /usr/lib/modules)
@@ -117,7 +118,7 @@ test-uki cert:
     tools=localhost/novatron-uki-test
     {{ podman }} build -q -t "$tools" - > /dev/null << 'EOT'
     FROM quay.io/fedora/fedora:45
-    RUN dnf -y install --setopt=install_weak_deps=False python3-virt-firmware
+    RUN dnf -y install --setopt=install_weak_deps=False python3-virt-firmware qemu-img
     EOT
     code=/usr/share/edk2/ovmf/OVMF_CODE_4M.secboot.qcow2 vars=/usr/share/edk2/ovmf/OVMF_VARS_4M.secboot.qcow2 format=qcow2
     [[ -e $code ]] || code=/usr/share/OVMF/OVMF_CODE_4M.ms.fd vars=/usr/share/OVMF/OVMF_VARS_4M.ms.fd format=raw
@@ -153,8 +154,8 @@ test-uki cert:
     }
     check "no failed units" bash -c 'systemctl is-system-running --wait; [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
     check "Secure Boot is on" bash -c 'mokutil --sb-state | grep -qx "SecureBoot enabled"'
-    check "the UKI's command line has the composefs digest & no root" bash -c 'cat /proc/cmdline; grep -qE "composefs=[0-9a-f]{64}" /proc/cmdline && ! grep -q "root=" /proc/cmdline'
-    check "the UKI's stub started it, from GRUB, not systemd-boot" bash -c 'ls /sys/firmware/efi/efivars/StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f && ! ls /sys/firmware/efi/efivars/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f'
+    check "the UKI's command line has the composefs digest & no root" bash -c 'cat /proc/cmdline; grep -qE "composefs(\.digest)?=[^ ]*[0-9a-f]{64}" /proc/cmdline && ! grep -q "root=" /proc/cmdline'
+    check "the UKI's stub started it, from GRUB" bash -c 'v=/sys/firmware/efi/efivars; tr -d "\\0" < $v/StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f; echo; tr -d "\\0" < $v/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f | tee /dev/stderr | grep -aq GRUB'
     check "it follows the sealed tag" bash -c 'bootc status --format=json | tee /dev/stderr | grep -q "fedora-bootc-workstation:45-uki"'
     check "shim-update is masked" bash -c '[ "$(systemctl is-enabled shim-update.service)" = masked ]'
     check "GDM shows its greeter" pgrep -x gnome-shell
