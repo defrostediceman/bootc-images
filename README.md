@@ -195,6 +195,10 @@ newest. It is published before the base of that kernel.
   `/etc/cdi/nvidia.yaml` when the host has `nvidia-ctk` (nvdriver's patch needs Python with PyYAML).
 - For NVIDIA's open modules, link `/run/modprobe.d/nvidia-driver.conf` (or `/etc/modprobe.d/`) to
   `/usr/share/nvidia-sysext/nvidia-open.conf` before udev starts.
+- Suspend & hibernate keep video memory: the open modules save it with the kernel's suspend notifiers, in a kernel
+  shmem file SELinux does not check, & nvdriver with its own power management. Do not set `NVreg_TemporaryFilePath`:
+  `systemd-sleep` opens that file, & SELinux denies it there (`nvidia_suspend returned 0x59`). For s2idle with the GPU
+  powered off, where the firmware supports it, a host can add `NVreg_EnableS0ixPowerManagement=1`.
 - OpenCL reads `/etc/OpenCL/vendors/nvidia.icd`, which a sysext cannot hold: the host adds it (`libnvidia-opencl.so.1`).
 - The modules are signed with the module signing key, whose certificate is the `MOK_CERT_DER` secret (base64) of the
   `publish` environment; an image built on this one ships it as its `mok.der`. Enrol it once with `run0 mokutil --import mok.der` and
