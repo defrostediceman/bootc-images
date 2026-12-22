@@ -1,0 +1,22 @@
+# The workstation for a sealed UKI: shim, then Fedora's GRUB, then a UKI signed with the MOK, whose command line
+# holds the composefs digest of this image. `just seal-uki` builds that UKI & the image that carries it.
+ARG BASE=localhost/fedora-bootc-workstation:45
+FROM ${BASE}
+
+COPY system-files/ /
+
+RUN <<'EOF'
+set -euo pipefail
+dnf -y install --setopt=install_weak_deps=False bootupd grub2-efi-x64 shim-x64
+dnf clean all
+
+rm -rf /boot/efi /boot/grub2
+bootupctl backend generate-update-metadata /
+rm -f /usr/lib/bootupd/updates/BIOS.json
+test -s /usr/lib/bootupd/updates/EFI.json
+
+systemctl mask shim-update.service
+rm -rf /run/dnf /tmp/* /var/log/* /var/cache/* /var/lib/dnf
+EOF
+
+RUN bootc container lint --fatal-warnings
