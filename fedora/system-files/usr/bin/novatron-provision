@@ -186,7 +186,8 @@ if ((${#seals[@]})); then
     done
 fi
 for t in "${trees[@]}"; do
-    cp -a --no-preserve=context "$t/." "$var/"
+    # folders already in /var keep their owner & mode: cp -a would give them the tree's
+    tar -C "$t" -cf - . | tar -C "$var" -xf - --no-overwrite-dir --no-selinux --no-xattrs
     # labelled as the policy labels each path under /var
     (cd "$t" && find . -mindepth 1 -printf '%P\n') | while read -r p; do
         chcon -h "$(matchpathcon -n "/var/$p")" "$var/$p"
