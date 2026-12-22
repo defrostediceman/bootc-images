@@ -48,7 +48,7 @@ seal-uki name out="output/uki":
     #!/usr/bin/env bash
     set -euo pipefail
     read -r built _ <<< "$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})"
-    sealed=${built%:*}:{{ sealed_tag }}
+    sealed=${built%:*}:{{ sealed_tag }} signed=${built%:*}-signed-boot:{{ version }}
     out=$(realpath -m "{{ out }}") keys=$(mktemp -d)
     trap 'rm -rf -- "$keys"; sudo rm -f "$out/pass1.raw"' EXIT
     mkdir -p "$out" "$keys/EFI/Linux" "$keys/shim"
@@ -63,13 +63,24 @@ seal-uki name out="output/uki":
     openssl x509 -inform DER -in "$keys/cert.der" -out "$keys/cert.pem"
     cp "$keys/cert.der" "$out/mok.der"
 
+    # shim starts systemd-boot by the MOK, as it does the UKI, & shim-update puts shim in front of it at install. It goes
+    # in /usr before the first install, which learns the digest of /usr
+    {{ podman }} run --rm --security-opt label=disable -v "$keys:/keys" "$built" bash -euo pipefail -c '
+        dnf -yq install --setopt=install_weak_deps=False sbsigntools > /dev/null
+        case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=aa64 ;; esac
+        sbsign --key /keys/key --cert /keys/cert.pem --output "/keys/shim/systemd-boot$arch.efi" \
+            "/usr/lib/systemd/boot/efi/systemd-boot$arch.efi"
+        sbverify --cert /keys/cert.pem "/keys/shim/systemd-boot$arch.efi"'
+    printf '%s\n' "FROM $built" "COPY shim/ /usr/lib/shim/" > "$keys/Containerfile"
+    {{ podman }} build --security-opt label=disable -t "$signed" -f "$keys/Containerfile" "$keys"
+
     # no kargs: what this install writes is the UKI's command line
     truncate -s 12G "$out/pass1.raw"
     {{ podman }} run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
-        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$out:/out" "$built" \
+        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$out:/out" "$signed" \
         bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check --via-loopback /out/pass1.raw
     {{ podman }} run --rm --privileged --security-opt label=disable -v /dev:/dev -v "$out:/out" -v "$keys:/keys" \
-        "$built" bash -euo pipefail -c '
+        "$signed" bash -euo pipefail -c '
         dnf -yq install --setopt=install_weak_deps=False sbsigntools systemd-ukify > /dev/null
         dev=$(losetup -fP --show /out/pass1.raw)
         mkdir /run/p
@@ -96,13 +107,8 @@ seal-uki name out="output/uki":
             --uname "$kver" --cmdline @/keys/cmdline --os-release @/usr/lib/os-release \
             --signtool sbsign --secureboot-private-key /keys/key --secureboot-certificate /keys/cert.pem \
             --output "/keys/EFI/Linux/$kver.efi"
-        sbverify --cert /keys/cert.pem "/keys/EFI/Linux/$kver.efi"
-        # shim starts systemd-boot by the MOK, as it does the UKI: shim-update puts shim in front of it at install
-        case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=aa64 ;; esac
-        sbsign --key /keys/key --cert /keys/cert.pem --output "/keys/shim/systemd-boot$arch.efi" \
-            "/usr/lib/systemd/boot/efi/systemd-boot$arch.efi"
-        sbverify --cert /keys/cert.pem "/keys/shim/systemd-boot$arch.efi"'
-    printf '%s\n' "FROM $built" "COPY EFI /boot/EFI" "COPY shim/ /usr/lib/shim/" > "$keys/Containerfile"
+        sbverify --cert /keys/cert.pem "/keys/EFI/Linux/$kver.efi"'
+    printf '%s\n' "FROM $signed" "COPY EFI /boot/EFI" > "$keys/Containerfile"
     {{ podman }} build --security-opt label=disable -t "$sealed" -f "$keys/Containerfile" "$keys"
     {{ podman }} run --rm "$sealed" bash -c 'ls /boot/EFI/Linux/*.efi'
 
