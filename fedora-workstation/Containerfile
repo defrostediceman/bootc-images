@@ -20,7 +20,7 @@ case $(uname -m) in
     *) ucode= ;;
 esac
 dnf -y install --setopt=install_weak_deps=False \
-    adwaita-sans-fonts flatpak gdm gnome-control-center gnome-shell NetworkManager NetworkManager-wifi \
+    adwaita-sans-fonts flatpak fprintd fprintd-pam gdm gnome-control-center gnome-shell NetworkManager NetworkManager-wifi \
     pipewire-pulseaudio power-profiles-daemon upower \
     alsa-sof-firmware alsa-ucm amd-ucode-firmware bluez cirrus-audio-firmware intel-audio-firmware intel-gpu-firmware \
     intel-npu-firmware intel-vsc-firmware iwlbluetooth-firmware iwlwifi-mld-firmware iwlwifi-mvm-firmware linux-firmware \
@@ -67,6 +67,9 @@ systemctl disable "${networkd[@]}"
 systemctl mask "${networkd[@]}"
 systemctl enable NetworkManager.service NetworkManager-wait-online.service gdm.service bluetooth.service nm-etc-connections.service
 systemctl set-default graphical.target
+# fingerprint login & run0 where a reader is & a finger enrolled (Settings → Users); a password still works
+authselect enable-feature with-fingerprint
+authselect current | grep -qx -- '- with-fingerprint'
 rm -rf /run/dnf /run/mdadm /run/samba /run/selinux-policy /tmp/* /var/log/* /var/cache/* /var/lib/*
 EOF
 

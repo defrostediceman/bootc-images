@@ -61,7 +61,7 @@ set -euo pipefail
 dnf -y upgrade bootc
 dnf -y install --setopt=install_weak_deps=False \
     dracut e2fsprogs efibootmgr hostname iproute jq less mokutil nftables openssh-server podman \
-    policycoreutils polkit qemu-guest-agent selinux-policy-targeted skopeo systemd-boot-unsigned \
+    policycoreutils polkit qemu-guest-agent selinux-policy-targeted skopeo smartmontools systemd-boot-unsigned \
     systemd-container systemd-networkd systemd-resolved tzdata vim-minimal
 dnf clean all
 
