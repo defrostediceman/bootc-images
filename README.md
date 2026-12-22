@@ -30,8 +30,8 @@ The minimal Fedora bootc system, changed in these ways:
 - It adds Podman, skopeo, jq, OpenSSH, the QEMU guest agent and `systemd-container`.
 - **Registry login:** a machine's login, sealed as the credential `stowah.registry` in `/etc/credstore.encrypted` (or
   plain in `/etc/credstore`), is what stowah uses, & also Podman's: `registry-login.service` copies it at boot to root's
-  default `/run/containers/0/auth.json`, & `registry-login@.service` to `$XDG_RUNTIME_DIR/containers/auth.json` for each
-  member of `wheel` as they log in (wheel can open it through `run0` anyway). So the plain login is only ever in memory,
+  default `/run/containers/0/auth.json`, & `registry-login@.service` to `$XDG_RUNTIME_DIR/containers/auth.json` for root & each
+  member of `wheel` as they log in, which is where Podman looks in a session, `run0` too (wheel can open it through `run0` anyway). So the plain login is only ever in memory,
   & one from `podman login` is kept. Anyone it reaches can read every private package the token can.
 - `bootc-fetch-apply-updates.timer` works on composefs, where the stock one is always skipped. It is not enabled: turned on as it is, it updates and reboots an hour after boot and every eight
   hours. Give it your own schedule first.

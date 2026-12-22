@@ -1,16 +1,17 @@
 #!/bin/bash
-# Podman's registry login for root (UID 0) or a member of wheel, from the machine's sealed credential stowah.registry:
+# Podman's registry login for root's services (boot) or the login session of root or a member of wheel (UID), from the machine's sealed credential stowah.registry:
 # copied to where podman looks by default, in /run, so the plain login is only ever in memory. One already there, such
 # as from podman login, is kept.
 set -euo pipefail
 uid=$1
 src=${CREDENTIALS_DIRECTORY:-}/stowah.registry
 [[ -r $src ]] || exit 0
-if ((uid == 0)); then
-    dest=/run/containers/0
+if [[ $uid == boot ]]; then
+    # podman without XDG_RUNTIME_DIR, as in services
+    uid=0 dest=/run/containers/0
 else
     # wheel can open the credential through run0 anyway, so this gives it nothing new
-    id -nG "$uid" | tr ' ' '\n' | grep -qx wheel || exit 0
+    ((uid == 0)) || id -nG "$uid" | tr ' ' '\n' | grep -qx wheel || exit 0
     dest=/run/user/$uid/containers
 fi
 [[ ! -e $dest/auth.json ]] || exit 0
