@@ -141,8 +141,10 @@ test-uki name cert:
         bash -euo pipefail -c 'dev=$(losetup -fP --show /work/disk.raw)
             trap "umount /run/esp 2> /dev/null || true; losetup -d $dev" EXIT
             mkdir /run/esp
-            esp=$(blkid -o device -t LABEL=EFI-SYSTEM "$dev"p* | head -1)
-            [[ $esp == "$dev"p* ]] || { echo "no EFI-SYSTEM on $dev" >&2; exit 1; }
+            # only this disk: probed directly, as blkid -t falls back to every disk when none of these match
+            part() { for p in "$dev"p*; do [[ $(blkid -p -s "$1" -o value "$p") != "$2" ]] || { echo "$p"; return; }; done; }
+            esp=$(part LABEL EFI-SYSTEM)
+            [[ -n $esp ]] || { echo "no EFI-SYSTEM on $dev" >&2; exit 1; }
             mount "$esp" /run/esp
             /usr/libexec/shim-update /run/esp'
 
