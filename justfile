@@ -6,8 +6,8 @@ version := "45"
 export TEST_IMAGE := env("TEST_IMAGE", "localhost/fedora-bootc:" + version)
 workstation := registry + "/novatron/fedora/workstation"
 export WORKSTATION_IMAGE := env("WORKSTATION_IMAGE", "localhost/fedora-bootc-workstation:" + version)
-# The images sealed with a signed UKI are published as their VERSION-uki tags, which their machines follow
-uki_tag := version + "-uki"
+# Only the sealed images are published, as VERSION: this is their local tag, beside the unsealed build they come from
+sealed_tag := version + "-sealed"
 sysexts := registry + "/novatron/fedora/sysext"
 
 # The actions' branch the nvidia sysext is packed & signed with: main, once its ext recipes are merged
@@ -48,7 +48,7 @@ seal-uki name out="output/uki":
     #!/usr/bin/env bash
     set -euo pipefail
     read -r built _ <<< "$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})"
-    sealed=${built%:*}:{{ uki_tag }}
+    sealed=${built%:*}:{{ sealed_tag }}
     out=$(realpath -m "{{ out }}") keys=$(mktemp -d)
     trap 'rm -rf -- "$keys"; sudo rm -f "$out/pass1.raw"' EXIT
     mkdir -p "$out" "$keys/EFI/Linux" "$keys/shim"
@@ -124,12 +124,12 @@ test-uki name cert:
     ssh-keygen -q -t ed25519 -N '' -f "$work/key"
     truncate -s 16G "$work/disk.raw"
     {{ podman }} run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
-        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "${built%:*}:{{ uki_tag }}" \
+        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "${built%:*}:{{ sealed_tag }}" \
         bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check \
-        --target-imgref "$repo:{{ uki_tag }}" --root-ssh-authorized-keys /work/key.pub --via-loopback /work/disk.raw
+        --target-imgref "$repo:{{ version }}" --root-ssh-authorized-keys /work/key.pub --via-loopback /work/disk.raw
     [[ -O $work/disk.raw ]] || { echo "boot: bootc replaced $work/disk.raw" >&2; exit 1; }
     # as an install does: bootc puts only systemd-boot on the boot partition, & shim-update puts shim in front of it
-    {{ podman }} run --rm --privileged --security-opt label=disable -v /dev:/dev -v "$work:/work" "${built%:*}:{{ uki_tag }}" \
+    {{ podman }} run --rm --privileged --security-opt label=disable -v /dev:/dev -v "$work:/work" "${built%:*}:{{ sealed_tag }}" \
         bash -euo pipefail -c 'dev=$(losetup -fP --show /work/disk.raw)
             trap "umount /run/esp 2> /dev/null || true; losetup -d $dev" EXIT
             mkdir /run/esp
@@ -162,7 +162,7 @@ test-uki name cert:
         kill -0 "$vm" && sleep 2
     done
     run true || { tail -n 60 "$work/console"; echo "boot: no SSH after three minutes" >&2; exit 1; }
-    { echo "TARGET=$repo:{{ uki_tag }} NAME={{ name }}"; cat; } << 'EOF' | run bash -s
+    { echo "TARGET=$repo:{{ version }} NAME={{ name }}"; cat; } << 'EOF' | run bash -s
     fail=0
     check() {
         local what=$1
@@ -1189,72 +1189,47 @@ lint:
         fedora/system-files/etc/profile.d/usr-lib-profile.sh
     $shellcheck -e SC2016,SC2154,SC2329 .checks-*.sh
 
-# Push this architecture's builds, the base & the workstation, as VERSION-COMMIT-ARCH
-push commit arch:
-    {{ podman }} push {{ TEST_IMAGE }} {{ image }}:{{ version }}-{{ commit }}-{{ arch }}
-    {{ podman }} push {{ WORKSTATION_IMAGE }} {{ workstation }}:{{ version }}-{{ commit }}-{{ arch }}
-
-# Join a commit's architectures of the base, then of the workstation, sign them with KEY & then move VERSION to them
-publish commit key:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    conf=$(mktemp -d)
-    trap 'rm -rf "$conf"' EXIT
-    : > "$conf/pass"
-    for image in {{ image }} {{ workstation }}; do
-        list=localhost/${image##*/}-list staged=docker://$image:{{ version }}-staged
-        podman manifest rm "$list" 2>/dev/null || true
-        podman manifest create "$list"
-        for arch in amd64 arm64; do podman manifest add "$list" "docker://$image:{{ version }}-{{ commit }}-$arch"; done
-        podman manifest push --all "$list" "$staged"
-        printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$image" > "$conf/r.yaml"
-        # Signed as VERSION while still -staged, so VERSION never points at anything unsigned.
-        skopeo --registries.d "$conf" copy --all --sign-by-sigstore-private-key "{{ key }}" --sign-passphrase-file "$conf/pass" \
-            --sign-identity "$image:{{ version }}" "$staged" "$staged"
-        skopeo copy --all "$staged" "docker://$image:{{ version }}"
-    done
-
 # Push NAME's sealed image as the commit's for ARCH, unsigned, for the publish job; only if its UKI is signed by
 # MOK_CERT_DER (base64)
-uki-push name commit arch:
+push name commit arch:
     #!/usr/bin/env bash
     set -euo pipefail
     read -r built repo <<< "$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})"
     cert=$(mktemp)
     trap 'rm -f "$cert"' EXIT
     base64 -d <<< "${MOK_CERT_DER:?the UKI signing certificate}" | openssl x509 -inform DER -out "$cert"
-    {{ podman }} run --rm -v "$cert:/cert.pem:ro" --security-opt label=disable "${built%:*}:{{ uki_tag }}" bash -euo pipefail -c '
+    {{ podman }} run --rm -v "$cert:/cert.pem:ro" --security-opt label=disable "${built%:*}:{{ sealed_tag }}" bash -euo pipefail -c '
         dnf -yq install sbsigntools > /dev/null
         set -- /boot/EFI/Linux/*.efi
         (( $# == 1 )) && sbverify --cert /cert.pem "$1"'
-    {{ podman }} push "${built%:*}:{{ uki_tag }}" "$repo:{{ uki_tag }}-{{ commit }}-{{ arch }}"
+    {{ podman }} push "${built%:*}:{{ sealed_tag }}" "$repo:{{ version }}-{{ commit }}-{{ arch }}"
 
-# Join the architectures of NAME's sealed image a commit has, sign them with KEY & then move VERSION-uki to them
-uki-publish name commit key:
+# Join the architectures of NAME's sealed image a commit has, sign them with KEY & then move VERSION to them
+publish name commit key:
     #!/usr/bin/env bash
     set -euo pipefail
     read -r _ repo <<< "$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})"
-    conf=$(mktemp -d) list=localhost/${repo##*/}-uki-list
+    conf=$(mktemp -d) list=localhost/${repo##*/}-list
     trap 'rm -rf "$conf"' EXIT
     podman manifest rm "$list" 2> /dev/null || true
     podman manifest create "$list"
     n=0
     for arch in amd64 arm64; do
-        if skopeo inspect --raw "docker://$repo:{{ uki_tag }}-{{ commit }}-$arch" > /dev/null 2>&1; then
-            podman manifest add "$list" "docker://$repo:{{ uki_tag }}-{{ commit }}-$arch"
+        if skopeo inspect --raw "docker://$repo:{{ version }}-{{ commit }}-$arch" > /dev/null 2>&1; then
+            podman manifest add "$list" "docker://$repo:{{ version }}-{{ commit }}-$arch"
             n=$((n + 1))
         else
-            echo "::warning::{{ name }}'s sealed UKI image for $arch is not published: MOK_PRIVATE_KEY or MOK_CERT_DER is not set, or its build failed"
+            echo "::warning::{{ name }}'s sealed image for $arch is not published: MOK_PRIVATE_KEY or MOK_CERT_DER is not set, or its build failed"
         fi
     done
     (( n )) || exit 0
-    staged=docker://$repo:{{ uki_tag }}-staged
+    staged=docker://$repo:{{ version }}-staged
     podman manifest push --all "$list" "$staged"
     : > "$conf/pass"
     printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$repo" > "$conf/r.yaml"
     skopeo --registries.d "$conf" copy --all --sign-by-sigstore-private-key "{{ key }}" --sign-passphrase-file "$conf/pass" \
-        --sign-identity "$repo:{{ uki_tag }}" "$staged" "$staged"
-    skopeo copy --all "$staged" "docker://$repo:{{ uki_tag }}"
+        --sign-identity "$repo:{{ version }}" "$staged" "$staged"
+    skopeo copy --all "$staged" "docker://$repo:{{ version }}"
 
 # Push the nvidia sysext RAW, unsigned, as an OCI artifact tagged with the commit
 # Push RAW as the commit's nvidia sysext, unsigned, for the publish job; only if every module in it is signed by

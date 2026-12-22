@@ -171,10 +171,8 @@ jobs:
       - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true'
         env:
           TOKEN: ${{ github.token }}
-        run: |
-          # as the justfile runs root's podman, without this user's XDG_RUNTIME_DIR, so the login is where its push looks
-          sudo env -u XDG_RUNTIME_DIR podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
-          just push "$GITHUB_SHA" ${{ matrix.arch }}
+        # as the justfile runs root's podman, without this user's XDG_RUNTIME_DIR, so the login is where its push looks
+        run: sudo env -u XDG_RUNTIME_DIR podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
       # nor a sysext whose modules a test key signed
       - if: matrix.arch == 'amd64' && github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_MODULES == 'true' && env.CAN_SIGN_EXTENSIONS == 'true'
         env:
@@ -186,8 +184,8 @@ jobs:
         env:
           MOK_CERT_DER: ${{ secrets.MOK_CERT_DER }}
         run: |
-          just uki-push workstation "$GITHUB_SHA" ${{ matrix.arch }}
-          just uki-push fedora "$GITHUB_SHA" ${{ matrix.arch }}
+          just push workstation "$GITHUB_SHA" ${{ matrix.arch }}
+          just push fedora "$GITHUB_SHA" ${{ matrix.arch }}
       - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_EXTENSIONS == 'true'
         env:
           RAW: ${{ steps.workstation-sysext.outputs.image }}
@@ -225,6 +223,5 @@ jobs:
           # & the sysexts of packages, so a machine never updates to an image whose sysexts are missing
           just sysext-publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just sysext-publish homebrew "$GITHUB_SHA" "$RUNNER_TEMP/key"
-          just publish "$GITHUB_SHA" "$RUNNER_TEMP/key"
-          just uki-publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"
-          just uki-publish fedora "$GITHUB_SHA" "$RUNNER_TEMP/key"
+          just publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"
+          just publish fedora "$GITHUB_SHA" "$RUNNER_TEMP/key"
