@@ -40,7 +40,7 @@ _uki name:
         *) echo "no sealed UKI image for {{ name }}: fedora or workstation" >&2; exit 1 ;;
     esac
 
-# Seal the built image NAME, fedora or workstation, as its VERSION-uki: shim, Fedora's GRUB & a UKI signed with
+# Seal the built image NAME, fedora or workstation, as its VERSION-uki: shim, then systemd-boot & a UKI, both signed with
 # MOK_PRIVATE_KEY & MOK_CERT_DER (base64), else a test key made for this build, whose certificate goes to OUT/mok.der.
 # A first install learns the image's composefs digest, which the UKI's command line carries; machines install &
 # update the sealed image.
@@ -48,10 +48,10 @@ seal-uki name out="output/uki":
     #!/usr/bin/env bash
     set -euo pipefail
     read -r built _ <<< "$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})"
-    grub=${built%:*}-grub:{{ version }} sealed=${built%:*}:{{ uki_tag }}
+    sealed=${built%:*}:{{ uki_tag }}
     out=$(realpath -m "{{ out }}") keys=$(mktemp -d)
     trap 'rm -rf -- "$keys"; sudo rm -f "$out/pass1.raw"' EXIT
-    mkdir -p "$out" "$keys/EFI/Linux"
+    mkdir -p "$out" "$keys/EFI/Linux" "$keys/shim"
     if [[ -n ${MOK_PRIVATE_KEY:-} && -n ${MOK_CERT_DER:-} ]]; then
         base64 -d <<< "$MOK_PRIVATE_KEY" > "$keys/key"
         base64 -d <<< "$MOK_CERT_DER" > "$keys/cert.der"
@@ -63,14 +63,13 @@ seal-uki name out="output/uki":
     openssl x509 -inform DER -in "$keys/cert.der" -out "$keys/cert.pem"
     cp "$keys/cert.der" "$out/mok.der"
 
-    {{ podman }} build --security-opt label=disable --build-arg BASE="$built" -t "$grub" -f uki/Containerfile uki
     # no kargs: what this install writes is the UKI's command line
     truncate -s 12G "$out/pass1.raw"
     {{ podman }} run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
-        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$out:/out" "$grub" \
+        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$out:/out" "$built" \
         bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check --via-loopback /out/pass1.raw
     {{ podman }} run --rm --privileged --security-opt label=disable -v /dev:/dev -v "$out:/out" -v "$keys:/keys" \
-        "$grub" bash -euo pipefail -c '
+        "$built" bash -euo pipefail -c '
         dnf -yq install --setopt=install_weak_deps=False sbsigntools systemd-ukify > /dev/null
         dev=$(losetup -fP --show /out/pass1.raw)
         mkdir /run/p
@@ -97,13 +96,18 @@ seal-uki name out="output/uki":
             --uname "$kver" --cmdline @/keys/cmdline --os-release @/usr/lib/os-release \
             --signtool sbsign --secureboot-private-key /keys/key --secureboot-certificate /keys/cert.pem \
             --output "/keys/EFI/Linux/$kver.efi"
-        sbverify --cert /keys/cert.pem "/keys/EFI/Linux/$kver.efi"'
-    printf '%s\n' "FROM $grub" "COPY EFI /boot/EFI" > "$keys/Containerfile"
+        sbverify --cert /keys/cert.pem "/keys/EFI/Linux/$kver.efi"
+        # shim starts systemd-boot by the MOK, as it does the UKI: shim-update puts shim in front of it at install
+        case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=aa64 ;; esac
+        sbsign --key /keys/key --cert /keys/cert.pem --output "/keys/shim/systemd-boot$arch.efi" \
+            "/usr/lib/systemd/boot/efi/systemd-boot$arch.efi"
+        sbverify --cert /keys/cert.pem "/keys/shim/systemd-boot$arch.efi"'
+    printf '%s\n' "FROM $built" "COPY EFI /boot/EFI" "COPY shim/ /usr/lib/shim/" > "$keys/Containerfile"
     {{ podman }} build --security-opt label=disable -t "$sealed" -f "$keys/Containerfile" "$keys"
     {{ podman }} run --rm "$sealed" bash -c 'ls /boot/EFI/Linux/*.efi'
 
 # Install NAME's sealed image, following its published tag, boot it in a VM with Secure Boot & CERT (DER) enrolled
-# as a MOK, & check over SSH that shim, GRUB & the signed UKI booted it, with the composefs digest from the UKI
+# as a MOK, & check over SSH that shim, systemd-boot & the signed UKI booted it, with the composefs digest from the UKI
 test-uki name cert:
     #!/usr/bin/env bash
     # shellcheck disable=SC2016
@@ -124,6 +128,13 @@ test-uki name cert:
         bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check \
         --target-imgref "$repo:{{ uki_tag }}" --root-ssh-authorized-keys /work/key.pub --via-loopback /work/disk.raw
     [[ -O $work/disk.raw ]] || { echo "boot: bootc replaced $work/disk.raw" >&2; exit 1; }
+    # as an install does: bootc puts only systemd-boot on the boot partition, & shim-update puts shim in front of it
+    {{ podman }} run --rm --privileged --security-opt label=disable -v /dev:/dev -v "$work:/work" "${built%:*}:{{ uki_tag }}" \
+        bash -euo pipefail -c 'dev=$(losetup -fP --show /work/disk.raw)
+            trap "umount /run/esp 2> /dev/null || true; losetup -d $dev" EXIT
+            mkdir /run/esp
+            mount "$(lsblk -lnpo PATH,PARTLABEL "$dev" | awk "\$2 == \"EFI-SYSTEM\" { print \$1 }")" /run/esp
+            /usr/libexec/shim-update /run/esp'
 
     tools=localhost/novatron-uki-test
     {{ podman }} build -q -t "$tools" - > /dev/null << 'EOT'
@@ -165,9 +176,9 @@ test-uki name cert:
     check "no failed units" bash -c 'systemctl is-system-running --wait; [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
     check "Secure Boot is on" bash -c 'mokutil --sb-state | grep -qx "SecureBoot enabled"'
     check "the UKI's command line has the composefs digest & no root" bash -c 'cat /proc/cmdline; grep -qE "composefs(\.digest)?=[^ ]*[0-9a-f]{64}" /proc/cmdline && ! grep -q "root=" /proc/cmdline'
-    check "the UKI's stub started it, from GRUB" bash -c 'v=/sys/firmware/efi/efivars; tr -d "\\0" < $v/StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f; echo; tr -d "\\0" < $v/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f | tee /dev/stderr | grep -aq GRUB'
+    check "the UKI's stub started it, from systemd-boot" bash -c 'v=/sys/firmware/efi/efivars; tr -d "\\0" < $v/StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f; echo; tr -d "\\0" < $v/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f | tee /dev/stderr | grep -aq systemd-boot'
     check "it follows the sealed tag" bash -c 'bootc status --format=json | tee /dev/stderr | grep -qF "\"$0\"" ' "$TARGET"
-    check "shim-update is masked" bash -c '[ "$(systemctl is-enabled shim-update.service)" = masked ]'
+    check "shim starts the MOK's systemd-boot" bash -c 'f=$(bootctl --print-esp-path)/EFI/BOOT; cmp /usr/lib/shim/shimx64.efi $f/BOOTX64.EFI && cmp /usr/lib/shim/systemd-bootx64.efi $f/grubx64.efi'
     [[ $NAME != workstation ]] || check "GDM shows its greeter" pgrep -x gnome-shell
     exit "$fail"
     EOF
