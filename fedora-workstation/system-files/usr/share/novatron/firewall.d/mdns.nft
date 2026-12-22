@@ -1,0 +1,2 @@
+# mDNS, for finding printers, casting & .local names
+add rule inet novatron machine udp dport 5353 accept
