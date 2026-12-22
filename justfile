@@ -6,10 +6,8 @@ version := "45"
 export TEST_IMAGE := env("TEST_IMAGE", "localhost/fedora-bootc:" + version)
 workstation := registry + "/novatron/fedora/workstation"
 export WORKSTATION_IMAGE := env("WORKSTATION_IMAGE", "localhost/fedora-bootc-workstation:" + version)
-# The workstation sealed with a signed UKI, published as the workstation's VERSION-uki tag, which its machines follow
+# The images sealed with a signed UKI are published as their VERSION-uki tags, which their machines follow
 uki_tag := version + "-uki"
-export UKI_IMAGE := env("UKI_IMAGE", "localhost/fedora-bootc-workstation:" + uki_tag)
-uki_grub := "localhost/fedora-bootc-workstation-grub:" + version
 sysexts := registry + "/novatron/fedora/sysext"
 
 # The actions' branch the nvidia sysext is packed & signed with: main, once its ext recipes are merged
@@ -32,13 +30,25 @@ build-workstation *args:
     {{ podman }} build --security-opt label=disable --build-arg BASE={{ TEST_IMAGE }} {{ args }} \
         -t {{ WORKSTATION_IMAGE }} -f fedora-workstation/Containerfile fedora-workstation
 
-# Seal the built workstation (x86-64) as UKI_IMAGE: shim, Fedora's GRUB & a UKI signed with MOK_PRIVATE_KEY &
-# MOK_CERT_DER (base64), else a test key made for this build, whose certificate goes to OUT/mok.der. A first install
-# learns the image's composefs digest, which the UKI's command line carries; machines install & update UKI_IMAGE.
-seal-uki out="output/uki":
+# The built image NAME, fedora or workstation, then the repository it is published to, sealed with a UKI
+[private]
+_uki name:
+    #!/usr/bin/env bash
+    case {{ name }} in
+        fedora) echo "{{ TEST_IMAGE }} {{ image }}" ;;
+        workstation) echo "{{ WORKSTATION_IMAGE }} {{ workstation }}" ;;
+        *) echo "no sealed UKI image for {{ name }}: fedora or workstation" >&2; exit 1 ;;
+    esac
+
+# Seal the built image NAME, fedora or workstation, as its VERSION-uki: shim, Fedora's GRUB & a UKI signed with
+# MOK_PRIVATE_KEY & MOK_CERT_DER (base64), else a test key made for this build, whose certificate goes to OUT/mok.der.
+# A first install learns the image's composefs digest, which the UKI's command line carries; machines install &
+# update the sealed image.
+seal-uki name out="output/uki":
     #!/usr/bin/env bash
     set -euo pipefail
-    [[ $(uname -m) == x86_64 ]] || { echo "the sealed UKI is x86-64 only" >&2; exit 1; }
+    read -r built _ <<< "$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})"
+    grub=${built%:*}-grub:{{ version }} sealed=${built%:*}:{{ uki_tag }}
     out=$(realpath -m "{{ out }}") keys=$(mktemp -d)
     trap 'rm -rf -- "$keys"; sudo rm -f "$out/pass1.raw"' EXIT
     mkdir -p "$out" "$keys/EFI/Linux"
@@ -53,15 +63,14 @@ seal-uki out="output/uki":
     openssl x509 -inform DER -in "$keys/cert.der" -out "$keys/cert.pem"
     cp "$keys/cert.der" "$out/mok.der"
 
-    {{ podman }} build --security-opt label=disable --build-arg BASE={{ WORKSTATION_IMAGE }} \
-        -t {{ uki_grub }} -f fedora-workstation-uki/Containerfile fedora-workstation-uki
+    {{ podman }} build --security-opt label=disable --build-arg BASE="$built" -t "$grub" -f uki/Containerfile uki
     # no kargs: what this install writes is the UKI's command line
     truncate -s 12G "$out/pass1.raw"
     {{ podman }} run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
-        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$out:/out" {{ uki_grub }} \
+        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$out:/out" "$grub" \
         bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check --via-loopback /out/pass1.raw
     {{ podman }} run --rm --privileged --security-opt label=disable -v /dev:/dev -v "$out:/out" -v "$keys:/keys" \
-        {{ uki_grub }} bash -euo pipefail -c '
+        "$grub" bash -euo pipefail -c '
         dnf -yq install --setopt=install_weak_deps=False sbsigntools systemd-ukify > /dev/null
         dev=$(losetup -fP --show /out/pass1.raw)
         mkdir /run/p
@@ -89,16 +98,17 @@ seal-uki out="output/uki":
             --signtool sbsign --secureboot-private-key /keys/key --secureboot-certificate /keys/cert.pem \
             --output "/keys/EFI/Linux/$kver.efi"
         sbverify --cert /keys/cert.pem "/keys/EFI/Linux/$kver.efi"'
-    printf '%s\n' "FROM {{ uki_grub }}" "COPY EFI /boot/EFI" > "$keys/Containerfile"
-    {{ podman }} build --security-opt label=disable -t {{ UKI_IMAGE }} -f "$keys/Containerfile" "$keys"
-    {{ podman }} run --rm {{ UKI_IMAGE }} bash -c 'ls /boot/EFI/Linux/*.efi'
+    printf '%s\n' "FROM $grub" "COPY EFI /boot/EFI" > "$keys/Containerfile"
+    {{ podman }} build --security-opt label=disable -t "$sealed" -f "$keys/Containerfile" "$keys"
+    {{ podman }} run --rm "$sealed" bash -c 'ls /boot/EFI/Linux/*.efi'
 
-# Install UKI_IMAGE, following the published sealed tag, boot it in a VM with Secure Boot & CERT (DER) enrolled as
-# a MOK, & check over SSH that shim, GRUB & the signed UKI booted it, with the composefs digest from the UKI
-test-uki cert:
+# Install NAME's sealed image, following its published tag, boot it in a VM with Secure Boot & CERT (DER) enrolled
+# as a MOK, & check over SSH that shim, GRUB & the signed UKI booted it, with the composefs digest from the UKI
+test-uki name cert:
     #!/usr/bin/env bash
     # shellcheck disable=SC2016
     set -euo pipefail
+    read -r built repo <<< "$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})"
     port=${PORT:-2222} work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" boot.XXXXXX)
     vm=
     cleanup() {
@@ -110,9 +120,9 @@ test-uki cert:
     ssh-keygen -q -t ed25519 -N '' -f "$work/key"
     truncate -s 16G "$work/disk.raw"
     {{ podman }} run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
-        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" {{ UKI_IMAGE }} \
+        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "${built%:*}:{{ uki_tag }}" \
         bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check \
-        --target-imgref {{ workstation }}:{{ uki_tag }} --root-ssh-authorized-keys /work/key.pub --via-loopback /work/disk.raw
+        --target-imgref "$repo:{{ uki_tag }}" --root-ssh-authorized-keys /work/key.pub --via-loopback /work/disk.raw
     [[ -O $work/disk.raw ]] || { echo "boot: bootc replaced $work/disk.raw" >&2; exit 1; }
 
     tools=localhost/novatron-uki-test
@@ -141,7 +151,7 @@ test-uki cert:
         kill -0 "$vm" && sleep 2
     done
     run true || { tail -n 60 "$work/console"; echo "boot: no SSH after three minutes" >&2; exit 1; }
-    run bash -s << 'EOF'
+    { echo "TARGET=$repo:{{ uki_tag }} NAME={{ name }}"; cat; } << 'EOF' | run bash -s
     fail=0
     check() {
         local what=$1
@@ -156,9 +166,9 @@ test-uki cert:
     check "Secure Boot is on" bash -c 'mokutil --sb-state | grep -qx "SecureBoot enabled"'
     check "the UKI's command line has the composefs digest & no root" bash -c 'cat /proc/cmdline; grep -qE "composefs(\.digest)?=[^ ]*[0-9a-f]{64}" /proc/cmdline && ! grep -q "root=" /proc/cmdline'
     check "the UKI's stub started it, from GRUB" bash -c 'v=/sys/firmware/efi/efivars; tr -d "\\0" < $v/StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f; echo; tr -d "\\0" < $v/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f | tee /dev/stderr | grep -aq GRUB'
-    check "it follows the sealed tag" bash -c 'bootc status --format=json | tee /dev/stderr | grep -q "fedora-bootc-workstation:45-uki"'
+    check "it follows the sealed tag" bash -c 'bootc status --format=json | tee /dev/stderr | grep -qF "\"$0\"" ' "$TARGET"
     check "shim-update is masked" bash -c '[ "$(systemctl is-enabled shim-update.service)" = masked ]'
-    check "GDM shows its greeter" pgrep -x gnome-shell
+    [[ $NAME != workstation ]] || check "GDM shows its greeter" pgrep -x gnome-shell
     exit "$fail"
     EOF
 
@@ -1176,35 +1186,47 @@ publish commit key:
         skopeo copy --all "$staged" "docker://$image:{{ version }}"
     done
 
-# Push UKI_IMAGE as the commit's, unsigned, for the publish job; only if its UKI is signed by MOK_CERT_DER (base64)
-uki-push commit:
+# Push NAME's sealed image as the commit's for ARCH, unsigned, for the publish job; only if its UKI is signed by
+# MOK_CERT_DER (base64)
+uki-push name commit arch:
     #!/usr/bin/env bash
     set -euo pipefail
+    read -r built repo <<< "$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})"
     cert=$(mktemp)
     trap 'rm -f "$cert"' EXIT
     base64 -d <<< "${MOK_CERT_DER:?the UKI signing certificate}" | openssl x509 -inform DER -out "$cert"
-    {{ podman }} run --rm -v "$cert:/cert.pem:ro" --security-opt label=disable {{ UKI_IMAGE }} bash -euo pipefail -c '
+    {{ podman }} run --rm -v "$cert:/cert.pem:ro" --security-opt label=disable "${built%:*}:{{ uki_tag }}" bash -euo pipefail -c '
         dnf -yq install sbsigntools > /dev/null
         set -- /boot/EFI/Linux/*.efi
         (( $# == 1 )) && sbverify --cert /cert.pem "$1"'
-    {{ podman }} push {{ UKI_IMAGE }} {{ workstation }}:{{ uki_tag }}-{{ commit }}-amd64
+    {{ podman }} push "${built%:*}:{{ uki_tag }}" "$repo:{{ uki_tag }}-{{ commit }}-{{ arch }}"
 
-# Sign the commit's sealed UKI workstation with KEY & then move VERSION-uki to it
-uki-publish commit key:
+# Join the architectures of NAME's sealed image a commit has, sign them with KEY & then move VERSION-uki to them
+uki-publish name commit key:
     #!/usr/bin/env bash
     set -euo pipefail
-    image={{ workstation }} conf=$(mktemp -d)
+    read -r _ repo <<< "$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})"
+    conf=$(mktemp -d) list=localhost/${repo##*/}-uki-list
     trap 'rm -rf "$conf"' EXIT
-    if ! skopeo inspect --raw "docker://$image:{{ uki_tag }}-{{ commit }}-amd64" > /dev/null 2>&1; then
-        echo "::warning::the sealed UKI workstation is not published: MOK_PRIVATE_KEY or MOK_CERT_DER is not set, or its build failed"
-        exit 0
-    fi
+    podman manifest rm "$list" 2> /dev/null || true
+    podman manifest create "$list"
+    n=0
+    for arch in amd64 arm64; do
+        if skopeo inspect --raw "docker://$repo:{{ uki_tag }}-{{ commit }}-$arch" > /dev/null 2>&1; then
+            podman manifest add "$list" "docker://$repo:{{ uki_tag }}-{{ commit }}-$arch"
+            n=$((n + 1))
+        else
+            echo "::warning::{{ name }}'s sealed UKI image for $arch is not published: MOK_PRIVATE_KEY or MOK_CERT_DER is not set, or its build failed"
+        fi
+    done
+    (( n )) || exit 0
+    staged=docker://$repo:{{ uki_tag }}-staged
+    podman manifest push --all "$list" "$staged"
     : > "$conf/pass"
-    printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$image" > "$conf/r.yaml"
-    staged=docker://$image:{{ uki_tag }}-staged
-    skopeo --registries.d "$conf" copy --sign-by-sigstore-private-key "{{ key }}" --sign-passphrase-file "$conf/pass" \
-        --sign-identity "$image:{{ uki_tag }}" "docker://$image:{{ uki_tag }}-{{ commit }}-amd64" "$staged"
-    skopeo copy "$staged" "docker://$image:{{ uki_tag }}"
+    printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$repo" > "$conf/r.yaml"
+    skopeo --registries.d "$conf" copy --all --sign-by-sigstore-private-key "{{ key }}" --sign-passphrase-file "$conf/pass" \
+        --sign-identity "$repo:{{ uki_tag }}" "$staged" "$staged"
+    skopeo copy --all "$staged" "docker://$repo:{{ uki_tag }}"
 
 # Push the nvidia sysext RAW, unsigned, as an OCI artifact tagged with the commit
 # Push RAW as the commit's nvidia sysext, unsigned, for the publish job; only if every module in it is signed by

@@ -6,7 +6,8 @@ Small [bootc](https://bootc-dev.github.io/bootc/) base images to build machines 
 |---|---|
 | `ghcr.io/defrostediceman/novatron/fedora/server:45` | amd64, arm64 |
 | `ghcr.io/defrostediceman/novatron/fedora/workstation:45` | amd64, arm64 |
-| `ghcr.io/defrostediceman/novatron/fedora/workstation:45-uki`, [sealed](#sealed-uki-workstation) | amd64 |
+| `ghcr.io/defrostediceman/novatron/fedora/server:45-uki`, [sealed](#sealed-uki-images) | amd64, arm64 |
+| `ghcr.io/defrostediceman/novatron/fedora/workstation:45-uki`, [sealed](#sealed-uki-images) | amd64, arm64 |
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/nvidia:<kernel>` | amd64 |
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/workstation:45-<arch>` | x86-64, arm64 |
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/homebrew:45-<arch>` | x86-64, arm64 |
@@ -77,9 +78,10 @@ Files. They come from Flatpak or sysexts.
 FROM ghcr.io/defrostediceman/novatron/fedora/workstation:45
 ```
 
-### Sealed UKI workstation
+## Sealed UKI images
 
-`fedora-bootc-workstation:45-uki` is the workstation sealed for Secure Boot with a UKI, to install & boot as it is:
+`novatron/fedora/server:45-uki` & `novatron/fedora/workstation:45-uki` are the base & the workstation sealed for Secure Boot with a
+UKI, to install & boot as they are:
 Microsoft's shim, then Fedora's GRUB, which shim trusts, then one UKI signed with the MOK, the `publish` environment's
 `MOK_PRIVATE_KEY` & `MOK_CERT_DER`, the key that signs the [nvidia](#nvidia) modules. The UKI holds the kernel, the
 initramfs & a command line with the composefs digest of the image, so the kernel, initramfs, arguments & every file in
@@ -87,12 +89,14 @@ initramfs & a command line with the composefs digest of the image, so the kernel
 
 - Enrol `MOK_CERT_DER` once: `run0 mokutil --import mok.der`, reboot & approve it in MokManager.
 - Install it with `bootc install to-disk --composefs-backend`, which uses GRUB here (`/usr/lib/bootc/install/60-grub.toml`):
-  machines then follow `45-uki`, so each `bootc upgrade` brings a new signed UKI. `shim-update.service`, which puts
+  machines then follow their `45-uki`, so each `bootc upgrade` brings a new signed UKI. `shim-update.service`, which puts
   systemd-boot in GRUB's place, is masked, & bootupd keeps shim & GRUB current.
 - The command line holds `rw` & the digest only: the root partition is found by its type. Anything else, such as a
   machine's `pci=realloc=on`, needs a signed UKI addon, not a change to the image. NVIDIA's driver settings, such as
   keeping nouveau away, belong to the [nvidia](#nvidia) sysext: nouveau is not in the initramfs, & the sysext's
   `modprobe.d` is merged before the root's udev loads drivers, so they apply only where its driver does.
+- arm64 is built & its UKI checked, but only amd64 is booted in the tests: the arm64 runners have no KVM. There,
+  shim is signed only by Microsoft's 2023 certificate (see [Secure Boot](#secure-boot)).
 - It is built in two passes: a first install of the image learns its digest, then the UKI is built, signed & copied
   into `/boot/EFI/Linux`, which the digest leaves out. A UKI a test key signed is never published.
 
@@ -294,9 +298,9 @@ docker:
 `just build` (with `--build-arg EXTENSION_CERTS=optional` while no certificate is in `fedora/system-files/usr/lib/verity.d`), then `just test`, which installs the image to a disk, with a certificate made for the test trusted, boots it in a VM and checks it over SSH, with signed, unsigned & wrongly signed extensions. The test needs
 sudo, KVM, QEMU and OVMF. Pull requests build both architectures and boot the amd64 one.
 
-`just seal-uki` seals the built workstation with a UKI signed by `MOK_PRIVATE_KEY` & `MOK_CERT_DER`, or else a test key, &
-`just test-uki output/uki/mok.der` installs it, boots it with Secure Boot & that certificate as a MOK, & checks that
-the UKI booted it from GRUB with its composefs digest, following `45-uki`.
+`just seal-uki NAME` seals the built image NAME, `fedora` or `workstation`, with a UKI signed by `MOK_PRIVATE_KEY` &
+`MOK_CERT_DER`, or else a test key, & `just test-uki NAME output/uki/mok.der` installs it, boots it with Secure Boot &
+that certificate as a MOK, & checks that the UKI booted it from GRUB with its composefs digest, following its `45-uki`.
 
 `just build-workstation` builds the workstation on the built image. `just workstation-check` checks that it has the
 base's kernel, modules, `os-release` & extension policy, & that its initramfs holds all the base's does. `just
