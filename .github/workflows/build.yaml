@@ -91,12 +91,39 @@ jobs:
           RAW: ${{ steps.sysext.outputs.image }}
           CERT: ${{ steps.sysext.outputs.cert }}
         run: just nvidia-test "$RAW" "$CERT"
-      # the workstation boots, & the nvidia sysext of the base's kernel merges on it
+      # The workstation sysext, for the built workstation: Files, Ghostty & Firefox Beta
+      - id: workstation
+        run: |
+          just sysext-tree workstation "$RUNNER_TEMP/workstation"
+          echo "version=$(< "$RUNNER_TEMP/workstation/version")" >> "$GITHUB_OUTPUT"
+          certs=(fedora/system-files/usr/lib/verity.d/*.crt)
+          echo "cert=${certs[0]}" >> "$GITHUB_OUTPUT"
+      - id: workstation-sysext
+        uses: defrostediceman/actions/ext@main
+        with:
+          # userspace only: it merges on the workstation (ID_LIKE=novatron-workstation) of Fedora 45, whatever its kernel
+          name: workstation
+          version: ${{ steps.workstation.outputs.version }}
+          tree: ${{ runner.temp }}/workstation/tree
+          arch: ${{ matrix.arch == 'amd64' && 'x86-64' || 'arm64' }}
+          id: novatron-workstation
+          version-id: "45"
+          out: ${{ runner.temp }}/workstation
+          key: ${{ secrets.EXT_SIGNING_KEY }}
+          cert: ${{ steps.workstation.outputs.cert }}
+          test: ${{ env.CAN_SIGN_EXTENSIONS != 'true' }}
+      - env:
+          RAW: ${{ steps.workstation-sysext.outputs.image }}
+          CERT: ${{ steps.workstation-sysext.outputs.cert }}
+        run: just workstation-sysext-test "$RAW" "$CERT"
+      # the workstation boots, & the nvidia sysext of the base's kernel & the workstation sysext merge on it
       - if: matrix.arch == 'amd64'
         env:
           RAW: ${{ steps.sysext.outputs.image }}
           CERT: ${{ steps.sysext.outputs.cert }}
-        run: just test-workstation "$RAW" "$CERT"
+          WS_RAW: ${{ steps.workstation-sysext.outputs.image }}
+          WS_CERT: ${{ steps.workstation-sysext.outputs.cert }}
+        run: just test-workstation "$RAW" "$CERT" "$WS_RAW" "$WS_CERT"
       # Nothing is pushed until it can be signed.
       - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true'
         env:
@@ -111,6 +138,10 @@ jobs:
           RAW: ${{ steps.sysext.outputs.image }}
           MOK_CERT_DER: ${{ secrets.MOK_CERT_DER }}
         run: just nvidia-push "$RAW" "$GITHUB_SHA"
+      - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_EXTENSIONS == 'true'
+        env:
+          RAW: ${{ steps.workstation-sysext.outputs.image }}
+        run: just sysext-push "$RAW" "$GITHUB_SHA"
   publish:
     needs: [lint, build]
     if: github.ref == 'refs/heads/main'
@@ -137,4 +168,6 @@ jobs:
           else
               echo "::warning::the nvidia sysext is not published: MOK_PRIVATE_KEY, MOK_CERT_DER or EXT_SIGNING_KEY is not set"
           fi
+          # & the workstation sysext, so a workstation never updates to one whose sysext is missing
+          just sysext-publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just publish "$GITHUB_SHA" "$RUNNER_TEMP/key"

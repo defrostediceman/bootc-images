@@ -7,6 +7,7 @@ Small [bootc](https://bootc-dev.github.io/bootc/) base images to build machines 
 | `ghcr.io/defrostediceman/fedora-bootc:45` | amd64, arm64 |
 | `ghcr.io/defrostediceman/fedora-bootc-workstation:45` | amd64, arm64 |
 | `ghcr.io/defrostediceman/fedora-bootc-sysext/nvidia:<kernel>` | amd64 |
+| `ghcr.io/defrostediceman/fedora-bootc-sysext/workstation:45-<arch>` | x86-64, arm64 |
 
 ## Fedora
 
@@ -61,7 +62,8 @@ Files. They come from Flatpak or sysexts.
 - Packages are installed without their weak dependencies, & none of the base's is changed, which the build checks. Fedora's GNOME still needs WebKitGTK (for online accounts &
   the shell's portal login), Evolution Data Server & Samba's client libraries.
 - Its kernel, modules, `os-release` & extension policy are the base's, which the build & the tests check, so the
-  base's sysexts, such as [nvidia](#nvidia), merge on it too. Its initramfs is rebuilt: it holds all the base's does,
+  base's sysexts, such as [nvidia](#nvidia), merge on it too. `os-release` adds only `VARIANT_ID=workstation` &
+  `ID_LIKE=novatron-workstation`, for the sysexts of the workstation only, such as [workstation](#workstation-1). Its initramfs is rebuilt: it holds all the base's does,
   & Intel's graphics drivers (i915 & xe) with their GuC, HuC & DMC firmware, as they start there.
 - Firmware for laptops, from Fedora's split packages: Intel graphics, Wi-Fi (`iwlwifi`, both firmware APIs), Bluetooth,
   audio (SOF, AVS, Cirrus amplifiers & ALSA's UCM profiles), camera (IVSC) & NPU, Realtek, the rest of `linux-firmware`,
@@ -182,6 +184,40 @@ key = "/usr/share/pki/cosign.pub"
 kernel = true
 ```
 
+### workstation
+
+The applications the [workstation](#workstation) leaves out, as a sysext for it: an OCI artifact holding
+`workstation-<hash>-<arch>.raw`, signed as nvidia's is, tagged `<hash>-<arch>`, published once & never moved, and
+`45-<arch>`, which follows the newest. The hash covers its packages' versions, the workstation's it was built on & [sysexts/workstation](sysexts/workstation),
+so a rebuild that changes nothing publishes nothing new.
+
+| What | From | Key |
+|---|---|---|
+| Files (Nautilus) | Fedora | Fedora's |
+| [Ghostty](https://ghostty.org) | the [scottames/ghostty](https://copr.fedorainfracloud.org/coprs/scottames/ghostty/) COPR | `2DEF B319 CCC3 F393 B6DA EAB2 97C8 3CA0 FEB5 DAFB` |
+| Firefox Beta | [Mozilla's RPM repository](https://packages.mozilla.org/rpm/firefox) | `14F2 6682 D091 6CDD 81E3 7B6D 61B7 B526 D98F 0353` |
+
+- The two keys are checked against the SHA-256 pinned in [its Containerfile](sysexts/workstation/Containerfile), then
+  by fingerprint, & each repository gives only its own package. A key that changes fails the build until the pin is
+  bumped.
+- It holds what the packages add to the workstation, & no package of the workstation's may change. It carries
+  `ID=novatron-workstation` & `VERSION_ID=45`, no `SYSEXT_LEVEL`: it merges on the workstation only, whose `os-release`
+  has `ID_LIKE=novatron-workstation`, whatever its kernel, & outlives kernel updates. The plain base refuses it.
+- Units the packages' scriptlets enable are enabled from `/usr/lib` instead of `/etc`. A package that adds an SELinux
+  module, or links units otherwise, fails the build.
+- Its GSettings schemas are compiled in `/usr/share/workstation-sysext/glib-2.0/schemas`, which sessions get as
+  `GSETTINGS_SCHEMA_DIR` from `environment.d`, as a sysext cannot rebuild the base's. It carries the hicolor icon cache
+  with its icons in it.
+- Ghostty's themes whose names hold spaces are left out, as the packer refuses such paths. The rest ship. Put others in
+  `~/.config/ghostty/themes`.
+- LocalSearch's autostart file, in `/etc`, is left out: Files starts it over D-Bus.
+
+```toml
+[sysext.workstation]
+image = "ghcr.io/defrostediceman/fedora-bootc-sysext/workstation:45-x86-64"
+key = "/usr/share/pki/cosign.pub"
+```
+
 ## Signatures
 
 Images are signed with [cosign.pub](cosign.pub). To accept only signed ones, put this in `/etc/containers/policy.json`, under
@@ -208,8 +244,13 @@ sudo, KVM, QEMU and OVMF. Pull requests build both architectures and boot the am
 
 `just build-workstation` builds the workstation on the built image. `just workstation-check` checks that it has the
 base's kernel, modules, `os-release` & extension policy, & that its initramfs holds all the base's does. `just
-test-workstation [RAW CERT]...` boots it in a VM and checks GDM, NetworkManager, resolved & Flathub, and that each sysext RAW is refused until its CERT is trusted, then
-merges: the pull requests' run gives it the nvidia sysext.
+test-workstation [RAW CERT]...` boots it in a VM and checks GDM, NetworkManager, resolved & Flathub, and that each
+sysext RAW is refused until its CERT is trusted, then merges: the pull requests' run gives it the nvidia & workstation
+sysexts.
+
+`just workstation-sysext` builds the workstation sysext for the built workstation, packs & signs it as `just nvidia`
+does, then merges it in a container of the workstation, which checks that it is refused without its certificate, that
+every program & library in it finds its libraries, & that Ghostty & Firefox Beta run.
 
 `just nvidia` builds the nvidia sysext for the built image, packs & signs it with the
 [ext action](https://github.com/defrostediceman/actions)'s recipes (from `main`;

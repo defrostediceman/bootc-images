@@ -1,0 +1,79 @@
+# The tree of the workstation sysext, for the workstation image BASE: Files (Nautilus) from Fedora, Ghostty from the
+# scottames/ghostty COPR & Firefox Beta from Mozilla, with what they need that BASE lacks. Only the files the added
+# packages own ship, & the two caches they change. Units their scriptlets enable are enabled from /usr/lib instead.
+ARG BASE=localhost/fedora-bootc-workstation:45
+
+FROM ${BASE} AS build
+ARG GHOSTTY_KEY_SHA256=fecf0df022cfc6c5b15e781bcc0e1d19c8a09229bf8ecd7616b5e2eff0f1993c
+ARG GHOSTTY_KEY_FPR=2defb319ccc3f393b6daeab297c83ca0feb5dafb
+ARG MOZILLA_KEY_SHA256=1978120badf0aaacfb53472fb2db5c2f0e59cfc3c2bc86ddc6d65bf326cd2eb5
+ARG MOZILLA_KEY_FPR=14f26682d0916cdd81e37b6d61b7b526d98f0353
+
+RUN <<'EOF'
+set -euo pipefail
+mkdir /keys
+get() { curl -fsSL --retry 3 -o "$1" "$2"; echo "$3  $1" | sha256sum -c --quiet; }
+get /keys/ghostty.asc https://download.copr.fedorainfracloud.org/results/scottames/ghostty/pubkey.gpg "$GHOSTTY_KEY_SHA256"
+get /keys/mozilla.asc https://packages.mozilla.org/rpm/firefox/signing-key.gpg "$MOZILLA_KEY_SHA256"
+rpmkeys --import /keys/ghostty.asc /keys/mozilla.asc
+rpm -q "gpg-pubkey-$GHOSTTY_KEY_FPR" "gpg-pubkey-$MOZILLA_KEY_FPR"
+
+printf '%s\n' '[ghostty]' 'name=Ghostty, from the scottames/ghostty COPR' \
+    'baseurl=https://download.copr.fedorainfracloud.org/results/scottames/ghostty/fedora-$releasever-$basearch/' \
+    'gpgcheck=1' 'gpgkey=file:///keys/ghostty.asc' 'includepkgs=ghostty' > /etc/yum.repos.d/ghostty.repo
+printf '%s\n' '[mozilla]' 'name=Mozilla' 'baseurl=https://packages.mozilla.org/rpm/firefox' \
+    'gpgcheck=1' 'gpgkey=file:///keys/mozilla.asc' 'includepkgs=firefox-beta' > /etc/yum.repos.d/mozilla.repo
+
+rpm -qa | sort > /tmp/before
+find /etc/systemd -type l | sort > /tmp/links-before
+semodule -l | sort > /tmp/modules-before
+dnf -y install --setopt=install_weak_deps=False nautilus ghostty firefox-beta
+removed=$(rpm -qa | sort | comm -23 /tmp/before -)
+[ -z "$removed" ] || { echo "the packages upgrade or remove the base's, which a sysext cannot: $removed" >&2; exit 1; }
+rpm -qa | sort | comm -13 /tmp/before - | grep -v '^gpg-pubkey-' > /tmp/added
+modules=$(semodule -l | sort | comm -13 /tmp/modules-before -)
+[ -z "$modules" ] || { echo "the packages add SELinux modules, which a sysext cannot carry: $modules" >&2; exit 1; }
+find /etc/systemd -type l | sort | comm -13 /tmp/links-before - > /tmp/links
+odd=$(grep -vE '^/etc/systemd/(system|user)/[^/]+\.(wants|requires)/[^/]+$' /tmp/links || true)
+[ -z "$odd" ] || { echo "the packages' scriptlets link units in a way a sysext cannot carry: $odd" >&2; exit 1; }
+for p in ghostty:ghostty firefox-beta:mozilla; do
+    [ "$(dnf -q repoquery --installed --installed-from-repo="${p#*:}" --qf '%{name}\n' "${p%:*}")" = "${p%:*}" ] ||
+        { echo "${p%:*} is not from ${p#*:}" >&2; exit 1; }
+done
+EOF
+
+# What the added packages own under /usr & /opt, but %ghost files. LocalSearch's autostart file, in /etc, is left out: Files
+# starts it over D-Bus. Paths with spaces, which the packer refuses, are Ghostty's themes only.
+RUN <<'EOF'
+set -euo pipefail
+rpm -q --qf '[%{FILEFLAGS:fflags}\t%{FILENAMES}\n]' $(< /tmp/added) | awk -F'\t' '$1 !~ /g/ { print $2 }' | sort -u > /tmp/files
+etc=$(grep '^/etc/' /tmp/files | grep -vx /etc/xdg/autostart/localsearch-3.desktop || true)
+[ -z "$etc" ] || { echo "the packages need files in /etc, which a sysext cannot carry: $etc" >&2; exit 1; }
+grep -E '^/(usr|opt)/' /tmp/files | grep -v '^/usr/lib/\.build-id' > /tmp/owned
+odd=$(grep '[[:space:]"\\]' /tmp/owned || true)
+if [ -n "$odd" ] && grep -v '^/usr/share/ghostty/themes/' <<< "$odd"; then echo "paths with spaces, quotes or backslashes" >&2; exit 1; fi
+echo "left out, as their names hold spaces: $(grep -c . <<< "$odd") of Ghostty's themes"
+grep -v '[[:space:]"\\]' /tmp/owned > /tmp/ship
+mkdir /tree
+dnf -q -y install tar
+tar -C / --no-recursion -cf - -T <(sed 's|^/||' /tmp/ship) | tar -C /tree -xf -
+while read -r l; do
+    mkdir -p "$(dirname "/tree/usr/lib/${l#/etc/}")"
+    ln -s "$(readlink "$l")" "/tree/usr/lib/${l#/etc/}"
+done < /tmp/links
+
+schemas=/tree/usr/share/workstation-sysext/glib-2.0/schemas
+mkdir -p "$schemas"
+grep -E '^/usr/share/glib-2.0/schemas/.*\.(gschema\.xml|enums\.xml|gschema\.override)$' /tmp/ship | xargs -r cp -t "$schemas"
+glib-compile-schemas --strict "$schemas"
+XDG_DATA_DIRS=/none GSETTINGS_SCHEMA_DIR=$schemas gsettings list-keys org.gnome.nautilus.preferences > /dev/null
+install -m 0644 /usr/share/icons/hicolor/icon-theme.cache /tree/usr/share/icons/hicolor/
+
+rpm -q --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n' $(< /tmp/added) | sort > /packages
+test -x /tree/usr/bin/nautilus -a -x /tree/usr/bin/ghostty -a -e /tree/usr/bin/firefox-beta
+EOF
+
+FROM scratch
+COPY --from=build /tree/usr /usr
+COPY --from=build /packages /packages
+COPY sysexts/workstation/usr /usr
