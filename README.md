@@ -68,6 +68,9 @@ Files. They come from Flatpak or sysexts.
 - UPower & power-profiles-daemon for the battery & power modes, & BlueZ for Bluetooth.
 - fprintd, with authselect's `with-fingerprint`: where there is a reader, enrol a finger in Settings → Users, & GDM, the
   lock screen & `run0` take it as well as the password.
+- YubiKeys & other FIDO keys: `pam-u2f` with authselect's `with-pam-u2f`, so a key registered with
+  `pamu2fcfg > ~/.config/Yubico/u2f_keys` logs in & unlocks `run0` too; `pcscd` (socket-activated), OpenSC & `ykman`
+  for smart-card use. `bash-completion` for the shell.
 - PipeWire & WirePlumber, with PipeWire's PulseAudio server, which GNOME's sound settings use.
 - Flatpak, with Flathub as a system remote, from `/usr/share/flatpak/remotes.d`.
 - Adwaita Sans, GNOME's interface font, & Noto Sans.
