@@ -1,0 +1,3 @@
+# shim, then Fedora's GRUB, which starts the signed UKI in /boot/EFI/Linux
+[install]
+bootloader = "grub"

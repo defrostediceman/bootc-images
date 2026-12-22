@@ -157,6 +157,14 @@ jobs:
           WS_RAW: ${{ steps.workstation-sysext.outputs.image }}
           WS_CERT: ${{ steps.workstation-sysext.outputs.cert }}
         run: just test-workstation "$RAW" "$CERT" "$WS_RAW" "$WS_CERT"
+      # the workstation sealed with a UKI signed with the MOK (a test key's in a pull request), booted with Secure Boot
+      - if: matrix.arch == 'amd64'
+        env:
+          MOK_PRIVATE_KEY: ${{ secrets.MOK_PRIVATE_KEY }}
+          MOK_CERT_DER: ${{ secrets.MOK_CERT_DER }}
+        run: |
+          just seal-uki "$RUNNER_TEMP/uki"
+          just test-uki "$RUNNER_TEMP/uki/mok.der"
       # Nothing is pushed until it can be signed.
       - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true'
         env:
@@ -171,6 +179,11 @@ jobs:
           RAW: ${{ steps.sysext.outputs.image }}
           MOK_CERT_DER: ${{ secrets.MOK_CERT_DER }}
         run: just nvidia-push "$RAW" "$GITHUB_SHA"
+      # nor a UKI a test key signed
+      - if: matrix.arch == 'amd64' && github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_MODULES == 'true'
+        env:
+          MOK_CERT_DER: ${{ secrets.MOK_CERT_DER }}
+        run: just uki-push "$GITHUB_SHA"
       - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_EXTENSIONS == 'true'
         env:
           RAW: ${{ steps.workstation-sysext.outputs.image }}
@@ -209,3 +222,4 @@ jobs:
           just sysext-publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just sysext-publish homebrew "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just publish "$GITHUB_SHA" "$RUNNER_TEMP/key"
+          just uki-publish "$GITHUB_SHA" "$RUNNER_TEMP/key"
