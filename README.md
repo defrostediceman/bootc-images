@@ -35,15 +35,17 @@ The minimal Fedora bootc system, changed in these ways:
   through `run0` anyway). So the plain login is only ever in memory, & one from `podman login` is kept. Anyone it
   reaches can read every private package the token can.
 - **Hardening**, each overridable from `/etc`, so a machine's confext has the last word:
-  - a firewall (`novatron-firewall.service`, nftables) that drops inbound traffic but replies, loopback, ICMP, DHCP, SSH
-    & what Podman's & libvirt's bridges send their host. A machine opens more with a file in
-    `/etc/novatron/firewall.d/*.nft`, such as
-    `add rule inet novatron machine tcp dport 8123 accept`. Forwarded & outbound traffic are left alone, for containers,
-    VMs & routers;
+  - a firewall (`novatron-firewall.service`, nftables) that drops inbound traffic but replies, loopback, ICMP & IGMP,
+    DHCP, SSH & what Podman's, libvirt's & nspawn's links send their host. A machine opens more with a file in
+    `/etc/novatron/firewall.d/*.nft`, such as `add rule inet novatron machine tcp dport 8123 accept`: published ports of
+    rootless Podman, Home Assistant's, WireGuard's listen port & anything else that listens on the host. Its stowah
+    confext item sets `check = "systemctl reload novatron-firewall"`, so a new confext takes effect without a reboot.
+    Forwarded & outbound traffic are left alone, for containers, VMs & routers;
   - sysctls (`/usr/lib/sysctl.d/60-novatron-hardening.conf`): kernel pointers & `dmesg` hidden, no unprivileged BPF or
     perf, no SysRq or kexec, stricter `ptrace` & FIFO/file protections, no ICMP redirects or source routing. A router
     overrides the redirect lines in `/etc/sysctl.d`;
-  - rare network protocols, FireWire, rare filesystems & test drivers never load (`/usr/lib/modprobe.d`);
+  - rare network protocols, FireWire, rare filesystems & test drivers never load
+    (`/usr/lib/modprobe.d/60-novatron-blacklist.conf`; a machine replaces it with its own of that name);
   - no core dumps kept;
   - SSH by key only, root's too.
 - `bootc-fetch-apply-updates.timer` works on composefs, where the stock one is always skipped. It is not enabled: turned on as it is, it updates and reboots an hour after boot and every eight
