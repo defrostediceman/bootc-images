@@ -4,11 +4,11 @@ Small [bootc](https://bootc-dev.github.io/bootc/) base images to build machines 
 
 | Image | Architectures |
 |---|---|
-| `ghcr.io/defrostediceman/fedora-bootc:45` | amd64, arm64 |
-| `ghcr.io/defrostediceman/fedora-bootc-workstation:45` | amd64, arm64 |
-| `ghcr.io/defrostediceman/fedora-bootc-sysext/nvidia:<kernel>` | amd64 |
-| `ghcr.io/defrostediceman/fedora-bootc-sysext/workstation:45-<arch>` | x86-64, arm64 |
-| `ghcr.io/defrostediceman/fedora-bootc-sysext/homebrew:45-<arch>` | x86-64, arm64 |
+| `ghcr.io/defrostediceman/novatron/fedora/server:45` | amd64, arm64 |
+| `ghcr.io/defrostediceman/novatron/fedora/workstation:45` | amd64, arm64 |
+| `ghcr.io/defrostediceman/novatron/fedora/sysext/nvidia:<kernel>` | amd64 |
+| `ghcr.io/defrostediceman/novatron/fedora/sysext/workstation:45-<arch>` | x86-64, arm64 |
+| `ghcr.io/defrostediceman/novatron/fedora/sysext/homebrew:45-<arch>` | x86-64, arm64 |
 
 ## Fedora
 
@@ -37,7 +37,7 @@ The minimal Fedora bootc system, changed in these ways:
 It has no users, passwords, SSH keys or registry logins. Add your own:
 
 ```dockerfile
-FROM ghcr.io/defrostediceman/fedora-bootc:45
+FROM ghcr.io/defrostediceman/novatron/fedora/server:45
 COPY system-files/ /
 RUN bootc container lint
 ```
@@ -73,7 +73,7 @@ Files. They come from Flatpak or sysexts.
   comes with the [nvidia](#nvidia) sysext. AMD, Qualcomm, MediaTek, Broadcom & Atheros firmware is left out.
 
 ```dockerfile
-FROM ghcr.io/defrostediceman/fedora-bootc-workstation:45
+FROM ghcr.io/defrostediceman/novatron/fedora/workstation:45
 ```
 
 ## Signed extensions
@@ -181,7 +181,7 @@ With [stowah](https://github.com/defrostediceman/stowah), which links it as `/va
 
 ```toml
 [sysext.nvidia]
-image = "ghcr.io/defrostediceman/fedora-bootc-sysext/nvidia:{kernel}"
+image = "ghcr.io/defrostediceman/novatron/fedora/sysext/nvidia:{kernel}"
 key = "/usr/share/pki/cosign.pub"
 kernel = true
 ```
@@ -216,7 +216,7 @@ so a rebuild that changes nothing publishes nothing new.
 
 ```toml
 [sysext.workstation]
-image = "ghcr.io/defrostediceman/fedora-bootc-sysext/workstation:45-x86-64"
+image = "ghcr.io/defrostediceman/novatron/fedora/sysext/workstation:45-x86-64"
 key = "/usr/share/pki/cosign.pub"
 ```
 
@@ -242,7 +242,7 @@ come from [stowah](https://github.com/defrostediceman/stowah), not from the syse
 ```toml
 # before the brew items, so the first sync has Homebrew
 [sysext.homebrew]
-image = "ghcr.io/defrostediceman/fedora-bootc-sysext/homebrew:45-x86-64"
+image = "ghcr.io/defrostediceman/novatron/fedora/sysext/homebrew:45-x86-64"
 key = "/usr/share/pki/cosign.pub"
 
 [brew.tools]
@@ -256,16 +256,16 @@ Images are signed with [cosign.pub](cosign.pub). To accept only signed ones, put
 `transports`, `docker`:
 
 ```json
-"ghcr.io/defrostediceman/fedora-bootc": [
+"ghcr.io/defrostediceman/novatron/fedora/server": [
   {"type": "sigstoreSigned", "keyPath": "/usr/share/pki/cosign.pub", "signedIdentity": {"type": "matchRepository"}}
 ]
 ```
 
-and this in `/etc/containers/registries.d/fedora-bootc.yaml`:
+and this in `/etc/containers/registries.d/novatron.yaml`:
 
 ```yaml
 docker:
-  ghcr.io/defrostediceman/fedora-bootc:
+  ghcr.io/defrostediceman/novatron/fedora/server:
     use-sigstore-attachments: true
 ```
 
