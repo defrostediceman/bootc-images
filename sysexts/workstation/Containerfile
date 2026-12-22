@@ -27,7 +27,10 @@ printf '%s\n' '[mozilla]' 'name=Mozilla' 'baseurl=https://packages.mozilla.org/r
 rpm -qa | sort > /tmp/before
 find /etc/systemd -type l | sort > /tmp/links-before
 semodule -l | sort > /tmp/modules-before
-dnf -y install --setopt=install_weak_deps=False nautilus ghostty firefox-beta
+dnf -y install --setopt=install_weak_deps=False nautilus ghostty firefox-beta gnome-extensions-app \
+    gnome-shell-extension-appindicator gnome-shell-extension-background-logo gnome-shell-extension-blur-my-shell \
+    gnome-shell-extension-caffeine gnome-shell-extension-dash-to-dock gnome-shell-extension-just-perfection \
+    gnome-shell-extension-launch-new-instance
 removed=$(rpm -qa | sort | comm -23 /tmp/before -)
 [ -z "$removed" ] || { echo "the packages upgrade or remove the base's, which a sysext cannot: $removed" >&2; exit 1; }
 rpm -qa | sort | comm -13 /tmp/before - | grep -v '^gpg-pubkey-' > /tmp/added
@@ -55,12 +58,20 @@ if [ -n "$odd" ] && grep -v '^/usr/share/ghostty/themes/' <<< "$odd"; then echo 
 echo "left out, as their names hold spaces: $(grep -c . <<< "$odd") of Ghostty's themes"
 grep -v '[[:space:]"\\]' /tmp/owned > /tmp/ship
 mkdir /tree
-dnf -q -y install tar
+dnf -q -y install tar python3
 tar -C / --no-recursion -cf - -T <(sed 's|^/||' /tmp/ship) | tar -C /tree -xf -
 while read -r l; do
     mkdir -p "$(dirname "/tree/usr/lib/${l#/etc/}")"
     ln -s "$(readlink "$l")" "/tree/usr/lib/${l#/etc/}"
 done < /tmp/links
+
+# GNOME Shell hides an extension whose metadata leaves out its major version, which the packages can lag behind
+major=$(rpm -q --qf '%{VERSION}' gnome-shell | cut -d. -f1)
+for m in /tree/usr/share/gnome-shell/extensions/*/metadata.json; do
+    python3 -c 'import json, sys; p, v = sys.argv[1:]; d = json.load(open(p))
+if v not in d["shell-version"]: d["shell-version"].append(v); json.dump(d, open(p, "w"), indent=2)' "$m" "$major"
+done
+test -e /tree/usr/share/gnome-shell/extensions/dash-to-dock@micxgx.gmail.com/metadata.json
 
 schemas=/tree/usr/share/workstation-sysext/glib-2.0/schemas
 mkdir -p "$schemas"
