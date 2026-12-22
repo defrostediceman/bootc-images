@@ -262,6 +262,8 @@ come from [stowah](https://github.com/defrostediceman/stowah), not from the syse
 - The prefix belongs to `linuxbrew`, a system user from `sysusers.d`, with its directories from `tmpfiles.d`.
   Homebrew lets only one user write its prefix: it runs with `umask go-w`, & git refuses a repository another user
   owns. So stowah installs as `linuxbrew`, & everyone else uses what it installs.
+- `/usr/bin/brew` comes ahead of the prefix on `PATH`: what only reads runs as the caller, & what changes the prefix runs as
+  `linuxbrew`, through `run0` for anyone but root, so `brew install` works for every admin.
 - Login shells find Homebrew's tools after the system's, from `/usr/lib/profile.d/homebrew.sh`, which the base's
   `/etc/profile.d/usr-lib-profile.sh` reads, as Fedora's `/etc/profile` reads no folder in `/usr`. Being last, none stands in for a
   system command. Root's login shell does too, which `run0 --via-shell` gives. A plain `run0 TOOL` does not.
