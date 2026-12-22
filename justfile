@@ -137,34 +137,17 @@ test-uki name cert confext="" confext_cert="":
     fi
     ssh-keygen -q -t ed25519 -N '' -f "$work/key"
     truncate -s 16G "$work/disk.raw"
+    # the machine's user, its password & SSH key, its hostname & a file, as novatron-provision gives any machine
+    openssl passwd -6 -salt novatrontest provision1234 > "$work/hash"
+    printf 'provisioned\n' > "$work/file"
+    ext=()
+    [[ -z $confext ]] || ext=(--confext "/work/$confext")
     {{ podman }} run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
         -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "${built%:*}:{{ sealed_tag }}" \
-        bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check \
-        --target-imgref "$repo:{{ version }}" --root-ssh-authorized-keys /work/key.pub --via-loopback /work/disk.raw
+        novatron-provision disk /work/disk.raw --hostname novatron-test --user provtest:1101:wheel \
+        --password-hash-file /work/hash --ssh-key-file /work/key.pub --file /etc/provision-test=/work/file:0640 "${ext[@]}" \
+        -- --allow-missing-verity --skip-fetch-check --target-imgref "$repo:{{ version }}" --root-ssh-authorized-keys /work/key.pub
     [[ -O $work/disk.raw ]] || { echo "boot: bootc replaced $work/disk.raw" >&2; exit 1; }
-    # as an install does: bootc puts only systemd-boot on the boot partition, & shim-update puts shim in front of it
-    {{ podman }} run --rm --privileged --security-opt label=disable -v /dev:/dev -v "$work:/work" "${built%:*}:{{ sealed_tag }}" \
-        bash -euo pipefail -c 'dev=$(losetup -fP --show /work/disk.raw)
-            trap "umount /run/esp 2> /dev/null || true; losetup -d $dev" EXIT
-            mkdir /run/esp
-            # only this disk: probed directly, as blkid -t falls back to every disk when none of these match
-            part() { for p in "$dev"p*; do [[ $(blkid -p -s "$1" -o value "$p") != "$2" ]] || { echo "$p"; return; }; done; }
-            esp=$(part LABEL EFI-SYSTEM)
-            [[ -n $esp ]] || { echo "no EFI-SYSTEM on $dev" >&2; exit 1; }
-            mount "$esp" /run/esp
-            /usr/libexec/shim-update /run/esp
-            [[ -n $0 ]] || exit 0
-            # as an install of a machine does: its confext in place, & the folder the early merge needs, labelled
-            root=$(part TYPE ext4)
-            [[ -n $root ]] || { echo "no ext4 root on $dev" >&2; exit 1; }
-            mkdir /run/root && mount "$root" /run/root
-            trap "umount /run/root /run/esp 2> /dev/null || true; losetup -d $dev" EXIT
-            var=$(find /run/root/state/os -mindepth 2 -maxdepth 2 -type d -name var | head -1)
-            [[ -d $var ]] || { echo "no state/os/*/var on $root" >&2; exit 1; }
-            install -D -m 0644 "/work/$0" "$var/lib/confexts/$0"
-            install -d -m 0755 "$var/lib/extensions.mutable/etc"
-            chcon system_u:object_r:var_lib_t:s0 "$var/lib/confexts" "$var/lib/confexts/$0" "$var/lib/extensions.mutable"
-            chcon system_u:object_r:etc_t:s0 "$var/lib/extensions.mutable/etc"' "$confext"
 
     tools=localhost/novatron-uki-test
     {{ podman }} build -q -t "$tools" - > /dev/null << 'EOT'
@@ -193,7 +176,10 @@ test-uki name cert confext="" confext_cert="":
         kill -0 "$vm" && sleep 2
     done
     run true || { tail -n 60 "$work/console"; echo "boot: no SSH after three minutes" >&2; exit 1; }
-    { echo "TARGET=$repo:{{ version }} NAME={{ name }} CONFEXT=$confext"; cat; } << 'EOF' | run bash -s
+    ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no \
+        -o UserKnownHostsFile=/dev/null provtest@127.0.0.1 true || { echo "boot: provtest cannot log in with its key" >&2; exit 1; }
+    echo "ok   the provisioned user logs in with its SSH key"
+    { echo "TARGET=$repo:{{ version }} NAME={{ name }} CONFEXT=$confext HASH='$(cat "$work/hash")'"; cat; } << 'EOF' | run bash -s
     fail=0
     check() {
         local what=$1
@@ -211,6 +197,10 @@ test-uki name cert confext="" confext_cert="":
     check "it follows the sealed tag" bash -c 'bootc status --format=json | tee /dev/stderr | grep -qF "\"$0\"" ' "$TARGET"
     check "shim starts the MOK's systemd-boot" bash -c 'f=$(bootctl --print-esp-path)/EFI/BOOT; cmp /usr/lib/shim/shimx64.efi $f/BOOTX64.EFI && cmp /usr/lib/shim/systemd-bootx64.efi $f/grubx64.efi'
     [[ $NAME != workstation ]] || check "GDM shows its greeter" pgrep -x gnome-shell
+    check "the provisioned hostname" bash -c '[ "$(hostname)" = novatron-test ]'
+    check "the provisioned user, in wheel, with its password" bash -c 'id provtest | grep -q wheel && [ "$(getent shadow provtest | cut -d: -f2)" = "$0" ]' "$HASH"
+    check "its home & SSH key, owned & labelled" bash -c 'stat -c "%U %a %C" /var/home/provtest/.ssh/authorized_keys | tee /dev/stderr | grep -qE "^provtest 600 .*:ssh_home_t:"'
+    check "the provisioned file" bash -c '[ "$(cat /etc/provision-test)" = provisioned ] && stat -c %a /etc/provision-test | grep -qx 640'
     if [[ -n $CONFEXT ]]; then
         check "the machine's confext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-confext-sysroot.service | grep -q "^Finished" && systemd-confext status | grep -q "${0%.raw}"' "$CONFEXT"
         check "its user exists, with the password from its credential" bash -c 'getent passwd confuser && [ "$(getent shadow confuser | cut -d: -f2)" = "$(cat /etc/credstore/passwd.hashed-password.confuser)" ]'
