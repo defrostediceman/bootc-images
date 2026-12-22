@@ -108,27 +108,30 @@ initramfs & a command line with the composefs digest of the image, so the kernel
 
 ### A disk for one machine
 
-The image is its own builder: `novatron-provision`, in every image, installs it to a disk image with a machine's user,
-password, SSH keys, hostname & files, which you can `dd` to a disk or boot in a VM. Nothing to install but Podman:
+The image is its own builder: `novatron-provision`, in every image, installs it to a disk image with a machine's
+hostname, user, password, SSH keys & files, to `dd` to a disk or boot in a VM. Nothing to install but Podman:
 
 ```
 openssl passwd -6 > hash
+cp ~/.ssh/id_ed25519.pub keys
+truncate -s 32G mirage.raw
 podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev \
     -v /var/lib/containers:/var/lib/containers -v "$PWD:/work" -w /work \
     ghcr.io/defrostediceman/novatron/fedora/workstation:45 \
-    novatron-provision disk mirage.raw --size 32G --hostname mirage --user lewis:1000:wheel \
-    --password-hash-file hash --ssh-key-file ~/.ssh/id_ed25519.pub --file /etc/example.conf=example.conf:0644
+    novatron-provision disk mirage.raw --hostname mirage --user lewis:1000:wheel \
+    --password-hash-file hash --ssh-key-file keys --file /etc/example.conf=example.conf:0644
 ```
 
 - It runs `bootc install to-disk --composefs-backend`, puts shim in front of systemd-boot, & anything after `--` goes to
-  bootc.
-- The machine's details go on the boot partition as systemd credentials (`/loader/credentials`), which the UKI's stub
-  hands to systemd at every boot: `system.hostname`; `sysusers.extra` & `passwd.hashed-password.<user>` for
-  `systemd-sysusers`; `tmpfiles.extra` for the home, `authorized_keys` & files. systemd makes them at boot with SELinux
-  loaded, so nothing is written into the install & everything is labelled as the policy says. Files go in `/etc` or
-  `/var`, & are made only if they are not there.
-- They are not encrypted: the boot partition is readable by anyone holding the disk, so the password goes only as a
-  hash & a secret, such as a registry login, is sealed on the machine after its first boot, with its own TPM.
+  bootc. Only the working folder is in the container, so the files it reads go there; truncating the disk first keeps
+  it yours, not root's.
+- The machine's details go into the install's `/etc` as the drop-ins systemd reads at boot, labelled as the image's
+  policy labels them: `/etc/hostname`; `sysusers.d` & `credstore/passwd.hashed-password.<user>` for
+  `systemd-sysusers`; `tmpfiles.d` for the home (from `/etc/skel`), `authorized_keys` & the files, which are made at the
+  first boot if they are not there. Credentials on the boot partition would not do: systemd takes only encrypted ones
+  from there, as anyone can edit it, & the target's TPM is not there to encrypt them for.
+- The password goes in only as a hash. A secret, such as a registry login, is sealed on the machine after its first
+  boot, with its own TPM.
 - `--confext FILE.raw` puts a signed confext in place, ready to merge at the first boot (see below).
 
 ### Installing a machine with a confext

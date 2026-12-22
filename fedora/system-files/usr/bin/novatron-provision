@@ -1,8 +1,8 @@
 #!/bin/bash
-# A disk of this image for one machine. bootc installs it, & the machine's user, password, SSH keys, hostname & files go
-# on its boot partition as systemd credentials, which the UKI's stub hands to systemd at each boot: sysusers makes the
-# user & tmpfiles its home, keys & files, with SELinux loaded, so nothing is written into the install itself. A signed
-# confext can go in /var/lib/confexts too, merged from the first boot.
+# A disk of this image for one machine: bootc installs it, & the machine's hostname, user, password, SSH keys & files go
+# into the install's /etc as the drop-ins systemd reads at boot (sysusers.d, tmpfiles.d, credstore), labelled as the
+# policy says. systemd makes the user, its home & the files at the first boot, with SELinux loaded. A signed confext can
+# go in /var/lib/confexts too, merged from the first boot.
 #
 # Run in the image it installs, which is the builder too:
 #   podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev \
@@ -13,13 +13,14 @@ usage() {
     cat << 'USAGE'
 novatron-provision disk OUT.raw [OPTION]... [-- BOOTC-INSTALL-OPTION...]
 
-  --size SIZE                 the disk's size (default 16G)
+  --size SIZE                 the disk's size, if OUT.raw is not there (default 16G)
   --hostname NAME
   --user NAME[:UID[:GROUP,...]]
+                              a login user (UID 1000 by default)
   --password-hash-file FILE   the user's password as a crypt hash: openssl passwd -6 > FILE
   --ssh-key KEY, --ssh-key-file FILE
                               the user's SSH keys; each may be given more than once
-  --file PATH=SOURCE[:MODE]   a file in /etc or /var, made if it is not there (mode 0644 by default)
+  --file PATH=SOURCE[:MODE]   a file in /etc or /var, made at boot if it is not there (mode 0644 by default)
   --confext FILE.raw          a signed confext, in /var/lib/confexts
 USAGE
 }
@@ -27,7 +28,7 @@ fail() {
     echo "novatron-provision: $*" >&2
     exit 1
 }
-clean() { [[ $1 != *[[:cntrl:]]* ]] || fail "$2 has a control character"; }
+readable() { [[ -f $1 && -r $1 ]] || fail "cannot read $1 (only what is mounted in the container can be read)"; }
 
 [[ ${1:-} == disk && -n ${2:-} ]] || {
     usage >&2
@@ -35,17 +36,9 @@ clean() { [[ $1 != *[[:cntrl:]]* ]] || fail "$2 has a control character"; }
 }
 out=$2
 shift 2
-size=16G hostname="" user="" uid=- groups="" hash="" keys=() files=() confexts=() extra=()
+size=16G hostname="" user="" uid="" groups="" hash="" keys=() files=() confexts=() extra=()
 while (($#)); do
     case $1 in
-        --size) size=$2 ;;
-        --hostname) hostname=$2 ;;
-        --user) IFS=: read -r user uid groups <<< "$2" ;;
-        --password-hash-file) hash=$(tr -d '\n' < "$2") ;;
-        --ssh-key) keys+=("$2") ;;
-        --ssh-key-file) mapfile -t -O "${#keys[@]}" keys < <(grep -v '^[[:space:]]*\(#\|$\)' "$2") ;;
-        --file) files+=("$2") ;;
-        --confext) confexts+=("$2") ;;
         --)
             shift
             extra=("$@")
@@ -55,6 +48,21 @@ while (($#)); do
             usage
             exit
             ;;
+        --*) (($# > 1)) || fail "$1 needs a value" ;;&
+        --size) size=$2 ;;
+        --hostname) hostname=$2 ;;
+        --user) IFS=: read -r user uid groups <<< "$2" ;;
+        --password-hash-file)
+            readable "$2"
+            hash=$(tr -d '\n' < "$2")
+            ;;
+        --ssh-key) keys+=("$2") ;;
+        --ssh-key-file)
+            readable "$2"
+            mapfile -t -O "${#keys[@]}" keys < <(grep -v '^[[:space:]]*\(#\|$\)' "$2" || true)
+            ;;
+        --file) files+=("$2") ;;
+        --confext) confexts+=("$2") ;;
         *) fail "unknown option $1" ;;
     esac
     shift 2
@@ -62,53 +70,80 @@ done
 
 [[ -e /run/.containerenv ]] || fail "run it in the image it installs, with podman: see the top of $0"
 [[ -z $hostname || $hostname =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]] || fail "bad hostname $hostname"
+uid=${uid:-1000}
 if [[ -n $user ]]; then
     [[ $user =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || fail "bad user name $user"
-    [[ $uid == - || $uid =~ ^[0-9]+$ ]] || fail "bad UID $uid"
-    uid=${uid:--}
+    [[ $uid =~ ^[0-9]+$ ]] && ((uid >= 1000 && uid < 60000)) || fail "bad UID $uid: a login user's is 1000-59999"
     for g in ${groups//,/ }; do [[ $g =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || fail "bad group $g"; done
 else
     [[ -z $hash && ${#keys[@]} == 0 ]] || fail "a password or SSH key needs --user"
 fi
 [[ -z $hash || $hash =~ ^\$[^:[:space:]]+$ ]] || fail "the password must be a crypt hash, such as openssl passwd -6 makes"
-for k in "${keys[@]}"; do clean "$k" "an SSH key"; done
+for k in "${keys[@]}"; do [[ $k != *[[:cntrl:]]* ]] || fail "an SSH key has a control character"; done
 for f in "${files[@]}"; do
-    [[ $f =~ ^(/(etc|var)/[^=]+)=([^:]+)(:([0-7]{3,4}))?$ ]] || fail "bad --file $f: PATH=SOURCE[:MODE], PATH in /etc or /var"
-    [[ ${BASH_REMATCH[1]} != *..* ]] || fail "bad path in --file $f"
-    [[ -r ${BASH_REMATCH[3]} ]] || fail "cannot read ${BASH_REMATCH[3]}"
+    # no spaces, % or control characters: they split, expand or add tmpfiles lines
+    [[ $f =~ ^(/(etc|var)/[^=[:space:][:cntrl:]%]+)=([^:]+)(:([0-7]{3,4}))?$ ]] ||
+        fail "bad --file $f: PATH=SOURCE[:MODE], PATH in /etc or /var, with no spaces or %"
+    [[ /${BASH_REMATCH[1]}/ != */../* ]] || fail "bad path in --file $f"
+    readable "${BASH_REMATCH[3]}"
 done
-for c in "${confexts[@]}"; do [[ $c == *.raw && -r $c ]] || fail "cannot read confext $c"; done
+for c in "${confexts[@]}"; do
+    [[ $c == *.raw ]] || fail "a confext is a .raw: $c"
+    readable "$c"
+done
 
-truncate -s "$size" "$out"
+[[ -e $out ]] || truncate -s "$size" "$out"
 bootc install to-disk --composefs-backend --generic-image --via-loopback "${extra[@]}" "$out"
 
 dev=$(losetup -fP --show "$out")
 mnt=$(mktemp -d)
 cleanup() {
     umount -q "$mnt/esp" "$mnt/root" 2> /dev/null || true
-    losetup -d "$dev"
+    losetup -d "$dev" || true
 }
 trap cleanup EXIT
-# only this disk's partitions, probed: blkid -t looks at every disk when none of these match
-part() { for p in "$dev"p*; do [[ $(blkid -p -s "$1" -o value "$p") != "$2" ]] || { echo "$p"; return; }; done; }
-esp=$(part LABEL EFI-SYSTEM) root=$(part TYPE ext4)
-[[ -n $esp && -n $root ]] || fail "no boot partition or root on $out"
 mkdir "$mnt/esp" "$mnt/root"
+# only this disk's partitions, probed: blkid -t looks at every disk when none match
+esp="" root=""
+for p in "$dev"p*; do
+    if [[ $(blkid -p -s LABEL -o value "$p") == EFI-SYSTEM ]]; then
+        esp=$p
+    elif [[ -z $root ]] && mount -o ro "$p" "$mnt/root" 2> /dev/null; then
+        [[ -d $mnt/root/state/deploy ]] && root=$p
+        umount "$mnt/root"
+    fi
+done
+[[ -n $esp && -n $root ]] || fail "no boot partition or composefs root on $out"
 mount "$esp" "$mnt/esp"
 # bootc installs systemd-boot alone, which firmware refuses with Secure Boot on: shim goes in front of it
 /usr/libexec/shim-update "$mnt/esp"
 
-creds=$mnt/esp/loader/credentials
-mkdir -p "$creds"
-cred() { printf '%s' "$2" > "$creds/$1.cred"; }
-[[ -z $hostname ]] || cred system.hostname "$hostname"
+mount "$root" "$mnt/root"
+deploys=("$mnt"/root/state/deploy/*/etc)
+((${#deploys[@]} == 1)) && [[ -d ${deploys[0]} ]] || fail "not one deployment on $root"
+etc=${deploys[0]}
+var=$(readlink -f "${etc%/etc}/var")
+[[ -d $var && $var == "$mnt/root/"* ]] || fail "no var for the deployment on $root"
+
+# a file in the install's /etc, labelled as the image's policy labels that path
+put() {
+    local path=$1 mode=$2
+    install -D -m "$mode" /dev/stdin "$etc/$path"
+    chcon "$(matchpathcon -n "/etc/$path")" "$etc/$path"
+}
+[[ -z $hostname ]] || printf '%s\n' "$hostname" | put hostname 0644
 tmpfiles=""
 if [[ -n $user ]]; then
-    sysusers="u $user $uid \"$user\" /var/home/$user /bin/bash"
-    for g in ${groups//,/ }; do sysusers+=$'\n'"m $user $g"; done
-    cred sysusers.extra "$sysusers"$'\n'
-    [[ -z $hash ]] || cred "passwd.hashed-password.$user" "$hash"
-    tmpfiles+="d /var/home/$user 0700 $user $user -"$'\n'
+    {
+        echo "u $user $uid \"$user\" /var/home/$user /bin/bash"
+        for g in ${groups//,/ }; do echo "m $user $g"; done
+    } | put sysusers.d/50-novatron-provision.conf 0644
+    if [[ -n $hash ]]; then
+        install -d -m 0700 "$etc/credstore"
+        chcon "$(matchpathcon -n /etc/credstore)" "$etc/credstore"
+        printf '%s' "$hash" | put "credstore/passwd.hashed-password.$user" 0600
+    fi
+    tmpfiles+="C /var/home/$user 0700 $user $user - /etc/skel"$'\n'"Z /var/home/$user - $user $user -"$'\n'
     if ((${#keys[@]})); then
         tmpfiles+="d /var/home/$user/.ssh 0700 $user $user -"$'\n'
         tmpfiles+="f~ /var/home/$user/.ssh/authorized_keys 0600 $user $user - $(printf '%s\n' "${keys[@]}" | base64 -w0)"$'\n'
@@ -118,12 +153,9 @@ for f in "${files[@]}"; do
     [[ $f =~ ^([^=]+)=([^:]+)(:([0-7]+))?$ ]]
     tmpfiles+="f~ ${BASH_REMATCH[1]} ${BASH_REMATCH[4]:-0644} root root - $(base64 -w0 < "${BASH_REMATCH[2]}")"$'\n'
 done
-[[ -z $tmpfiles ]] || cred tmpfiles.extra "$tmpfiles"
+[[ -z $tmpfiles ]] || printf '%s' "$tmpfiles" | put tmpfiles.d/50-novatron-provision.conf 0644
 
 if ((${#confexts[@]})); then
-    mount "$root" "$mnt/root"
-    var=$(find "$mnt/root/state/os" -mindepth 2 -maxdepth 2 -type d -name var | head -1)
-    [[ -d $var ]] || fail "no state/os/*/var on $root"
     install -d -m 0755 "$var/lib/confexts" "$var/lib/extensions.mutable/etc"
     for c in "${confexts[@]}"; do install -m 0644 "$c" "$var/lib/confexts/${c##*/}"; done
     # the first boot merges it in the initramfs only if this exists, labelled: SELinux is not loaded there
