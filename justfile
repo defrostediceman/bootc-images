@@ -47,7 +47,8 @@ _uki name:
 seal-uki name out="output/uki":
     #!/usr/bin/env bash
     set -euo pipefail
-    read -r built _ <<< "$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})"
+    uki=$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})
+    read -r built _ <<< "$uki"
     sealed=${built%:*}:{{ sealed_tag }} signed=${built%:*}-signed-boot:{{ version }}
     out=$(realpath -m "{{ out }}") keys=$(mktemp -d)
     trap 'rm -rf -- "$keys"; sudo rm -f "$out/pass1.raw"' EXIT
@@ -118,7 +119,8 @@ test-uki name cert:
     #!/usr/bin/env bash
     # shellcheck disable=SC2016
     set -euo pipefail
-    read -r built repo <<< "$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})"
+    uki=$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})
+    read -r built repo <<< "$uki"
     port=${PORT:-2222} work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" boot.XXXXXX)
     vm=
     cleanup() {
@@ -139,7 +141,9 @@ test-uki name cert:
         bash -euo pipefail -c 'dev=$(losetup -fP --show /work/disk.raw)
             trap "umount /run/esp 2> /dev/null || true; losetup -d $dev" EXIT
             mkdir /run/esp
-            mount "$(blkid -l -o device -t LABEL=EFI-SYSTEM "$dev"p*)" /run/esp
+            esp=$(blkid -o device -t LABEL=EFI-SYSTEM "$dev"p* | head -1)
+            [[ $esp == "$dev"p* ]] || { echo "no EFI-SYSTEM on $dev" >&2; exit 1; }
+            mount "$esp" /run/esp
             /usr/libexec/shim-update /run/esp'
 
     tools=localhost/novatron-uki-test
@@ -182,7 +186,7 @@ test-uki name cert:
     check "no failed units" bash -c 'systemctl is-system-running --wait; [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
     check "Secure Boot is on" bash -c 'mokutil --sb-state | grep -qx "SecureBoot enabled"'
     check "the UKI's command line has the composefs digest & no root" bash -c 'cat /proc/cmdline; grep -qE "composefs(\.digest)?=[^ ]*[0-9a-f]{64}" /proc/cmdline && ! grep -q "root=" /proc/cmdline'
-    check "the UKI's stub started it, from systemd-boot" bash -c 'v=/sys/firmware/efi/efivars; tr -d "\\0" < $v/StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f; echo; tr -d "\\0" < $v/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f | tee /dev/stderr | grep -aq systemd-boot'
+    check "the UKI's stub started it, from systemd-boot" bash -c 'v=/sys/firmware/efi/efivars; tr -d "\\0" < $v/StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f | tee /dev/stderr | grep -aq systemd-stub && echo && tr -d "\\0" < $v/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f | tee /dev/stderr | grep -aq systemd-boot'
     check "it follows the sealed tag" bash -c 'bootc status --format=json | tee /dev/stderr | grep -qF "\"$0\"" ' "$TARGET"
     check "shim starts the MOK's systemd-boot" bash -c 'f=$(bootctl --print-esp-path)/EFI/BOOT; cmp /usr/lib/shim/shimx64.efi $f/BOOTX64.EFI && cmp /usr/lib/shim/systemd-bootx64.efi $f/grubx64.efi'
     [[ $NAME != workstation ]] || check "GDM shows its greeter" pgrep -x gnome-shell
@@ -1200,7 +1204,8 @@ lint:
 push name commit arch:
     #!/usr/bin/env bash
     set -euo pipefail
-    read -r built repo <<< "$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})"
+    uki=$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})
+    read -r built repo <<< "$uki"
     cert=$(mktemp)
     trap 'rm -f "$cert"' EXIT
     base64 -d <<< "${MOK_CERT_DER:?the UKI signing certificate}" | openssl x509 -inform DER -out "$cert"

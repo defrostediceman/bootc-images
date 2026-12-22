@@ -87,6 +87,9 @@ Microsoft's shim, then systemd-boot & one UKI, both signed with the MOK, the `pu
 initramfs & a command line with the composefs digest of the image, so the kernel, initramfs, arguments & every file in
 `/usr` are what was signed.
 
+- shim also trusts Fedora's own certificate, so someone who can write the ESP can still boot a Fedora-signed kernel
+  with their own initramfs & command line. The seal covers what novatron publishes, not that; a measured-boot TPM
+  policy would.
 - Enrol `MOK_CERT_DER` once: `run0 mokutil --import mok.der`, reboot & approve it in MokManager.
 - Install it with `bootc install to-disk --composefs-backend`, then put shim in front of systemd-boot with the image's
   `/usr/libexec/shim-update ESP`, ESP being the new disk's boot partition, mounted: bootc installs systemd-boot alone
@@ -166,7 +169,9 @@ RUN kver=$(ls /usr/lib/modules) && dracut --force --no-hostonly --kver "$kver" "
 
 ## Secure Boot
 
-No key of your own is needed. Microsoft signed Fedora's shim, and Fedora signed systemd-boot and the kernel. But Fedora 45's shim does
+The published `server:45` & `workstation:45` are the [sealed images](#sealed-images): they boot only where novatron's MOK
+is enrolled. What follows is for an image built here unsealed (`just build`), which needs no key of your own.
+Microsoft signed Fedora's shim, and Fedora signed systemd-boot and the kernel. But Fedora 45's shim does
 not know the certificate that systemd-boot is signed with, so each machine has to approve it once. Fedora
 [plans to fix that](https://fedoraproject.org/wiki/Changes/OfficiallySignedSystemdBoot).
 
