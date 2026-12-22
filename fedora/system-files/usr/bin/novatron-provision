@@ -146,6 +146,18 @@ etc=${deploys[0]}
 var=$(readlink -f "${etc%/etc}/var")
 [[ -d $var && $var == "$mnt/root/"* ]] || fail "no var for the deployment on $root"
 
+# SRC's contents into DEST: folders already there keep their owner & mode, which cp -a would give SRC's
+merge() {
+    local e
+    for e in "$1"/* "$1"/.[!.]*; do
+        [[ -e $e || -L $e ]] || continue
+        if [[ -d $e && ! -L $e && -d $2/${e##*/} && ! -L $2/${e##*/} ]]; then
+            merge "$e" "$2/${e##*/}"
+        else
+            cp -a --no-preserve=context "$e" "$2/"
+        fi
+    done
+}
 # a file in the install's /etc, labelled as the image's policy labels that path
 put() {
     local path=$1 mode=$2
@@ -186,8 +198,7 @@ if ((${#seals[@]})); then
     done
 fi
 for t in "${trees[@]}"; do
-    # folders already in /var keep their owner & mode: cp -a would give them the tree's
-    tar -C "$t" -cf - . | tar -C "$var" -xf - --no-overwrite-dir --no-selinux --no-xattrs
+    merge "$t" "$var"
     # labelled as the policy labels each path under /var
     (cd "$t" && find . -mindepth 1 -printf '%P\n') | while read -r p; do
         chcon -h "$(matchpathcon -n "/var/$p")" "$var/$p"
