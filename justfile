@@ -59,7 +59,7 @@ seal-uki out="output/uki":
     truncate -s 12G "$out/pass1.raw"
     {{ podman }} run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
         -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$out:/out" {{ uki_grub }} \
-        bootc install to-disk --composefs-backend --allow-missing-verity --skip-fetch-check --via-loopback /out/pass1.raw
+        bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check --via-loopback /out/pass1.raw
     {{ podman }} run --rm --privileged --security-opt label=disable -v /dev:/dev -v "$out:/out" -v "$keys:/keys" \
         {{ uki_grub }} bash -euo pipefail -c '
         dnf -yq install --setopt=install_weak_deps=False sbsigntools systemd-ukify > /dev/null
@@ -110,7 +110,7 @@ test-uki cert:
     truncate -s 16G "$work/disk.raw"
     {{ podman }} run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
         -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" {{ UKI_IMAGE }} \
-        bootc install to-disk --composefs-backend --allow-missing-verity --skip-fetch-check \
+        bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check \
         --target-imgref {{ workstation }}:{{ uki_tag }} --root-ssh-authorized-keys /work/key.pub --via-loopback /work/disk.raw
     [[ -O $work/disk.raw ]] || { echo "boot: bootc replaced $work/disk.raw" >&2; exit 1; }
 
