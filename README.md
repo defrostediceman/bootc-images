@@ -132,7 +132,12 @@ podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -
   from there, as anyone can edit it, & the target's TPM is not there to encrypt them for.
 - The password goes in only as a hash. A secret, such as a registry login, is sealed on the machine after its first
   boot, with its own TPM.
-- `--confext FILE.raw` puts a signed confext in place, ready to merge at the first boot (see below).
+- `--confext FILE.raw` puts a signed confext in place, ready to merge at the first boot (see below), & `--var-tree DIR`
+  copies a folder into `/var`, labelled, such as what stowah fetched on a machine's previous install.
+- On the machine itself, from a live USB, `novatron-provision install /dev/DISK ... -- --wipe` installs straight onto
+  its disk, & `--seal NAME=FILE` also seals a secret with its TPM into `/etc/credstore.encrypted`, such as stowah's
+  `stowah.registry` login. It is sealed without PCRs, which differ between the live system & the install; reseal it on
+  the machine to bind it to its Secure Boot state.
 
 ### Installing a machine with a confext
 
