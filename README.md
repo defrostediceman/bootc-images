@@ -182,8 +182,8 @@ newest. It is published before the base of that kernel.
 | What | Version |
 |---|---|
 | [nvdriver](https://github.com/nvdriver/nvdriver), the default driver | 0.4.0 |
-| NVIDIA's open kernel modules, the fallback | 620.73.04 |
-| NVIDIA's userspace & GSP firmware, unchanged from its `.run` | 620.73.04 |
+| NVIDIA's open kernel modules, the fallback | 620.85.02 |
+| NVIDIA's userspace & GSP firmware, unchanged from its `.run` | 620.85.02 |
 | Ada boot firmware, from the kernel object of NVIDIA's open modules (MIT or GPL-2.0) | 580.178.04 |
 
 - It is named `nvidia-<kernel>` and carries `SYSEXT_LEVEL=<kernel>`, as the image's os-release does, so it merges only on
