@@ -4,8 +4,8 @@ ARG BASE=localhost/fedora-bootc:45
 FROM ${BASE} AS base
 
 FROM quay.io/fedora/fedora:45 AS fetch
-ARG NV_VERSION=620.73.04
-ARG NV_SHA256=b5f2e2d5da8435b32539304015b89bf7eb22fe0aec8cd6905b7a6e8a9f9b8f1b
+ARG NV_VERSION=620.85.02
+ARG NV_SHA256=7e4d8a1e690ca3d4b9bd5650d19450b864ef970eb4d0a8b3a74dfcb84395e534
 ARG NV_BOOT_VERSION=580.178.04
 ARG NV_BOOT_SHA256=5975a86ee45bffcb626f51ae33d1169b108186a2ea47ad651e72f13fa4b6d6f9
 ARG NVDRIVER_VERSION=0.4.0
@@ -95,7 +95,7 @@ grep -qx 'MODULE_LICENSE("Dual MIT/GPL");' /src/nv-boot/kernel-open/nvidia/nv.c
 python3 /src/nvdriver/tools/extract_gsp_boot_ucode.py --chip ad102 \
     --rm-object /src/nv-boot/kernel-open/nvidia/nv-kernel.o_binary --out-dir "$fw"
 for f in bootloader booter_load booter_unload scrubber; do test -s "$fw/ad102/gsp/$f-580.bin"; done
-test -s "$fw/620.73.04/gsp_ga10x.bin"
+for f in gsp ucodes; do test -s "$fw/620.85.02/${f}_ga10x.bin"; done
 install -Dm755 /src/nvdriver/tools/bind_dev_nodes.sh /tree/usr/libexec/nvdriver-bind-dev-nodes
 install -Dm755 /src/nvdriver/tools/patch_cdi.py /tree/usr/libexec/nvdriver-cdi-patch
 install -Dm644 /src/nv/LICENSE "$doc/LICENSE.nvidia"
