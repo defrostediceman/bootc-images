@@ -446,6 +446,11 @@ test:
     check "the os-release names the kernel as its SYSEXT_LEVEL" grep -qx "SYSEXT_LEVEL=$(uname -r)" /usr/lib/os-release
     check "of two kernels' sysexts side by side, only this kernel's merged" test "$(cat /usr/share/kprobe/kernel)" = "$(uname -r)"
     check "& in the initramfs" bash -c 'journalctl -b -o cat -u systemd-sysext-sysroot.service | grep "kprobe-$(uname -r)" | grep -v kprobe-0.0.0'
+    audited=0
+    novatron-audit > /tmp/audit || audited=$?
+    sed 's/^/       /' /tmp/audit
+    check "novatron-audit finds nothing failing" test "$audited" = 0
+    check "& reports as JSON" bash -c 'novatron-audit --json | jq -e length'
     # what is merged: the good sysexts & the confext, or less
     merged() {
         local m=
@@ -1318,7 +1323,9 @@ lint:
     shellcheck="{{ podman }} run --rm --security-opt label=disable -v $PWD:/src:ro -w /src
         docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
     $shellcheck .test.sh .test-workstation.sh .test-homebrew.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
-        fedora/system-files/usr/bin/novatron-provision         sysexts/nvidia/usr/libexec/nvidia-cdi-generate sysexts/homebrew/usr/libexec/homebrew-setup sysexts/homebrew/usr/lib/profile.d/homebrew.sh \
+        fedora/system-files/usr/bin/novatron-provision fedora/system-files/usr/bin/novatron-audit \
+        fedora/system-files/usr/libexec/novatron-growroot fedora/system-files/usr/libexec/novatron-uki-addons \
+        sysexts/nvidia/usr/libexec/nvidia-cdi-generate sysexts/homebrew/usr/libexec/homebrew-setup sysexts/homebrew/usr/lib/profile.d/homebrew.sh \
         fedora/system-files/etc/profile.d/usr-lib-profile.sh
     $shellcheck -e SC2016,SC2154,SC2329 .checks-*.sh
 

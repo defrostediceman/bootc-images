@@ -1,0 +1,357 @@
+#!/usr/bin/env bash
+# Audit this machine's security & drift from its image: one line per check, ok, WARN or FAIL, then a summary.
+# Exits 1 if any check failed. Run as root: run0 novatron-audit [--json]
+set -uo pipefail
+
+usage() { echo "usage: novatron-audit [--json]   (as root)"; }
+
+json=0
+case ${1:-} in
+    '') ;;
+    --json) json=1 ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+esac
+(( EUID == 0 )) || { echo "novatron-audit: run it as root: run0 novatron-audit" >&2; exit 2; }
+
+results=()
+report() {
+    local detail=${3//$'\n'/; }
+    results+=("$1"$'\t'"$2"$'\t'"${detail//$'\t'/ }")
+}
+ok() { report ok "$1" "$2"; }
+warn() { report WARN "$1" "$2"; }
+fail() { report FAIL "$1" "$2"; }
+
+# The first few items of a list, & how many more
+some() {
+    local n=$# max=6
+    if (( n <= max )); then echo "$*"; else echo "${*:1:max} (+$((n - max)) more)"; fi
+}
+
+loader_guid=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+efivar() {
+    local f=/sys/firmware/efi/efivars/$1
+    [[ -r $f ]] && tail -c +5 "$f" | tr -d '\0'
+}
+
+check_secure_boot() {
+    if [[ ! -d /sys/firmware/efi ]]; then warn secure-boot "not booted through UEFI"; return; fi
+    local state=
+    if command -v mokutil > /dev/null; then
+        state=$(mokutil --sb-state 2> /dev/null | head -n 1)
+    else
+        local f=(/sys/firmware/efi/efivars/SecureBoot-*)
+        [[ -r ${f[0]} ]] && state="SecureBoot $([[ $(od -An -tu1 -j4 -N1 "${f[0]}" | tr -d " ") == 1 ]] && echo enabled || echo disabled)"
+    fi
+    if [[ $state == "SecureBoot enabled" ]]; then ok secure-boot "enabled"; else fail secure-boot "${state:-unknown}"; fi
+}
+
+check_boot_chain() {
+    [[ -d /sys/firmware/efi ]] || return
+    local loader stub esp shim found=
+    loader=$(efivar "LoaderInfo-$loader_guid")
+    stub=$(efivar "StubInfo-$loader_guid")
+    if [[ $loader != systemd-boot* ]]; then
+        fail boot-loader "not started by systemd-boot (${loader:-no LoaderInfo})"
+    elif [[ $stub == systemd-stub* ]]; then
+        ok boot-loader "$loader, a UKI ($stub), entry $(efivar "LoaderEntrySelected-$loader_guid")"
+    else
+        warn boot-loader "$loader, but no UKI: a type 1 entry, $(efivar "LoaderEntrySelected-$loader_guid")"
+    fi
+
+    if [[ -d /sys/firmware/efi/mok-variables ]] || compgen -G '/sys/firmware/efi/efivars/MokListRT-*' > /dev/null; then
+        ok shim "started the boot"
+        return
+    fi
+    esp=$(bootctl --print-esp-path 2> /dev/null)
+    for shim in /usr/lib/shim/shim*.efi; do
+        [[ -n $esp && -e $shim ]] || continue
+        for f in "$esp"/EFI/BOOT/BOOT*.EFI; do cmp -s "$shim" "$f" && found=$f; done
+    done
+    if [[ -n $found ]]; then warn shim "installed as $found, but this boot did not go through it"
+    else warn shim "not on the boot partition"; fi
+}
+
+check_lockdown() {
+    local f=/sys/kernel/security/lockdown mode
+    [[ -r $f ]] || { warn lockdown "no $f"; return; }
+    mode=$(grep -o '\[[a-z]*\]' "$f" | tr -d '[]')
+    if [[ $mode != none ]]; then ok lockdown "$mode"
+    elif [[ $(mokutil --sb-state 2> /dev/null) == "SecureBoot enabled"* ]]; then fail lockdown "none, with Secure Boot on"
+    else warn lockdown "none (Secure Boot is off)"; fi
+}
+
+check_tpm() {
+    local out
+    if out=$(systemd-analyze has-tpm2 2> /dev/null); then ok tpm2 "present"
+    elif [[ -e /dev/tpmrm0 ]]; then warn tpm2 "$(head -n 1 <<< "$out"): $(grep '^-' <<< "$out" | tr '\n' ' ')"
+    else warn tpm2 "no TPM 2.0: credentials cannot be sealed to this machine"; fi
+}
+
+check_kargs() {
+    local f arch args=() missing=() cmdline a
+    local -A have=()
+    read -ra cmdline < /proc/cmdline
+    for a in "${cmdline[@]}"; do have[$a]=1; done
+    for f in /usr/lib/bootc/kargs.d/*.toml; do
+        [[ -e $f ]] || continue
+        arch=$(grep -E '^match-architectures' "$f")
+        [[ -z $arch || $arch == *"\"$(uname -m)\""* ]] || continue
+        mapfile -t -O "${#args[@]}" args < <(grep -E '^kargs' "$f" | grep -oE '"[^"]*"' | tr -d '"')
+    done
+    for a in "${args[@]}"; do [[ -n ${have[$a]:-} ]] || missing+=("$a"); done
+    if (( ${#missing[@]} )); then fail kargs "missing from the command line: ${missing[*]}"
+    else ok kargs "${#args[@]} from kargs.d all on the command line"; fi
+}
+
+check_sysctl() {
+    local conf=/usr/lib/sysctl.d/60-novatron-hardening.conf line key want have optional by
+    local good=0 overridden=() bad=()
+    [[ -r $conf ]] || { warn sysctl "no $conf"; return; }
+    while IFS= read -r line; do
+        [[ $line =~ ^[[:space:]]*(#|;|$) ]] && continue
+        key=${line%%=*} want=${line#*=}
+        key=${key//[[:space:]]/} want=$(xargs <<< "$want")
+        optional=
+        [[ $key == -* ]] && optional=1 key=${key#-}
+        if ! have=$(sysctl -n "$key" 2> /dev/null); then
+            [[ -n $optional ]] || bad+=("$key=absent")
+            continue
+        fi
+        have=$(xargs <<< "$have")
+        by=$(grep -lsE "^[[:space:]]*-?${key//./[./]}[[:space:]]*=" /etc/sysctl.conf /etc/sysctl.d/*.conf | tail -n 1)
+        if [[ -n $by ]]; then overridden+=("$key=$have:$by")
+        elif [[ $have == "$want" ]]; then good=$((good + 1))
+        else bad+=("$key=$have,want:$want"); fi
+    done < "$conf"
+    if (( ${#bad[@]} )); then fail sysctl "$(some "${bad[@]}")"
+    elif (( ${#overridden[@]} )); then ok sysctl "$good as shipped, overridden by /etc: $(some "${overridden[@]}")"
+    else ok sysctl "$good as shipped"; fi
+}
+
+check_firewall() {
+    local files rules
+    if ! systemctl is-active -q novatron-firewall 2> /dev/null; then fail firewall "novatron-firewall.service is not active"; return; fi
+    if ! nft list chain inet novatron input 2> /dev/null | grep -q 'policy drop'; then
+        fail firewall "table inet novatron is not loaded with policy drop"
+        return
+    fi
+    rules=$(nft list chain inet novatron machine 2> /dev/null | grep -cvE '^[[:space:]]*(table|chain|\}|$)')
+    files=$(find /usr/share/novatron/firewall.d /etc/novatron/firewall.d -name '*.nft' 2> /dev/null | tr '\n' ' ')
+    ok firewall "inbound policy drop; $rules machine rule(s)${files:+ from $files}"
+}
+
+check_sshd() {
+    command -v sshd > /dev/null || { ok sshd "not installed"; return; }
+    local t pa prl
+    if ! t=$(sshd -T 2>&1); then warn sshd "sshd -T failed: $(tail -n 1 <<< "$t")"; return; fi
+    pa=$(awk 'tolower($1) == "passwordauthentication" {print tolower($2)}' <<< "$t")
+    prl=$(awk 'tolower($1) == "permitrootlogin" {print tolower($2)}' <<< "$t")
+    if [[ $pa != no ]]; then fail sshd "passwordauthentication $pa"
+    elif [[ $prl != prohibit-password && $prl != no && $prl != without-password ]]; then fail sshd "permitrootlogin $prl"
+    else ok sshd "passwordauthentication no, permitrootlogin $prl$(systemctl is-active -q sshd || echo ', not running')"; fi
+}
+
+check_selinux() {
+    local mode avcs n
+    mode=$(getenforce 2> /dev/null || echo Disabled)
+    if [[ $mode == Enforcing ]]; then ok selinux "enforcing"; else fail selinux "$mode"; fi
+    if command -v ausearch > /dev/null; then
+        avcs=$(ausearch -m AVC -ts boot 2> /dev/null | grep 'avc: *denied')
+    else
+        avcs=$(journalctl -b -o cat _TRANSPORT=audit + _TRANSPORT=kernel 2> /dev/null | grep 'avc: *denied')
+    fi
+    n=$(grep -c . <<< "$avcs")
+    if (( n == 0 )); then ok avc "no denials this boot"
+    else warn avc "$n denial(s) this boot, first: $(head -n 1 <<< "$avcs" | grep -oE '\{[^}]*\}|comm="[^"]*"|tclass=[a-z_]*' | tr '\n' ' ')"; fi
+}
+
+check_signature_policy() {
+    local p=/etc/containers/policy.json ref repo scope rule=
+    [[ -r $p ]] || p=/usr/share/containers/policy.json
+    [[ -r $p ]] || { warn signatures "no policy.json"; return; }
+    case $(jq -r '.default[0].type' "$p") in
+        reject) ok signatures "default reject ($p)" ;;
+        insecureAcceptAnything) warn signatures "default insecureAcceptAnything: any image is accepted ($p)" ;;
+        *) warn signatures "default $(jq -c .default "$p") ($p)" ;;
+    esac
+    ref=$(bootc status --format=json 2> /dev/null | jq -r '.status.booted.image.image.image // empty')
+    [[ -n $ref ]] || return
+    repo=${ref%@*}
+    [[ ${repo##*/} == *:* ]] && repo=${repo%:*}
+    # The most specific scope wins: the repository, then each namespace above it, then the registry
+    scope=$repo
+    while [[ -n $scope ]]; do
+        if jq -e --arg s "$scope" '.transports.docker[$s]' "$p" > /dev/null 2>&1; then
+            rule=$(jq -r --arg s "$scope" '[.transports.docker[$s][].type] | join(",")' "$p")
+            break
+        fi
+        [[ $scope == */* ]] && scope=${scope%/*} || scope=
+    done
+    if [[ $rule == *sigstoreSigned* ]]; then ok image-signature "$repo must be sigstoreSigned (scope $scope)"
+    else warn image-signature "nothing requires a signature on $repo${rule:+ (scope $scope: $rule)}"; fi
+}
+
+check_bootc() {
+    local s booted staged rollback
+    command -v bootc > /dev/null || { warn bootc "not installed"; return; }
+    if ! s=$(bootc status --format=json 2> /dev/null) || [[ $(jq -r '.status.booted // empty' <<< "$s") == "" ]]; then
+        fail bootc "bootc status knows no booted image"
+        return
+    fi
+    booted=$(jq -r '.status.booted.image | "\(.image.image) \(.imageDigest[0:19])"' <<< "$s")
+    staged=$(jq -r '.status.staged.image // empty | "\(.image.image) \(.imageDigest[0:19])"' <<< "$s")
+    rollback=$(jq -r '.status.rollback.image // empty | .imageDigest[0:19]' <<< "$s")
+    ok bootc "booted $booted; staged ${staged:-none}; rollback ${rollback:-none}"
+    if systemctl is-enabled -q bootc-fetch-apply-updates.timer 2> /dev/null; then ok updates "bootc-fetch-apply-updates.timer enabled"
+    else warn updates "bootc-fetch-apply-updates.timer is not enabled: no automatic updates"; fi
+}
+
+# The image a merged extension NAME of KIND came from
+extension_image() {
+    local kind=$1 name=$2 dirs d
+    if [[ $kind == sysext ]]; then dirs=(/etc/extensions /run/extensions /var/lib/extensions /usr/local/lib/extensions /usr/lib/extensions)
+    else dirs=(/etc/confexts /run/confexts /var/lib/confexts /usr/local/lib/confexts /usr/lib/confexts); fi
+    for d in "${dirs[@]}"; do
+        [[ -e $d/$name.raw ]] && { echo "$d/$name.raw"; return; }
+        [[ -d $d/$name ]] && { echo "$d/$name"; return; }
+    done
+}
+
+check_extensions() {
+    local kind name img merged signed unsigned
+    for kind in sysext confext; do
+        mapfile -t merged < <(systemd-$kind status --json=short 2> /dev/null |
+            jq -r '.[].extensions | if type == "array" then .[] else empty end' | sort -u)
+        signed=0 unsigned=()
+        for name in "${merged[@]}"; do
+            img=$(extension_image "$kind" "$name")
+            if [[ -f $img ]] && systemd-dissect --json=short "$img" 2> /dev/null | jq -e '[.mounts[] | select(.verity == "signed")] | length > 0' > /dev/null; then
+                signed=$((signed + 1))
+            else
+                unsigned+=("${img:-$name}")
+            fi
+        done
+        if (( ${#unsigned[@]} )); then warn "$kind" "${#merged[@]} merged, not signed: $(some "${unsigned[@]}")"
+        else ok "$kind" "${#merged[@]} merged${merged[*]:+ (${merged[*]})}, all signed"; fi
+    done
+}
+
+# composefs keeps the image's /etc under the writable one bootc binds over it: a bind of / alone, in a private mount
+# namespace, shows it. Changes made while a confext is merged go to /var/lib/extensions.mutable/etc instead.
+check_etc_drift() {
+    local src state out changes=() mutable
+    src=$(findmnt -n -o SOURCE /)
+    if [[ $src != composefs:* ]]; then
+        if command -v ostree > /dev/null && [[ -e /run/ostree-booted ]]; then
+            mapfile -t changes < <(ostree admin config-diff 2> /dev/null | awk '{print $1 ":/etc/" $2}')
+        else
+            warn etc-drift "not checkable: / is not composefs, nor ostree"
+            return
+        fi
+    else
+        state=/sysroot/state/deploy/${src#composefs:}/etc
+        [[ -d $state ]] || { warn etc-drift "not checkable: no $state"; return; }
+        # shellcheck disable=SC2016
+        out=$(unshare -m --propagation private bash -c '
+            p=$(mktemp -d -p /run) && mount --bind / "$p" && diff -rq --no-dereference "$p/etc" "$1" 2>&1
+            umount "$p"; rmdir "$p"' - "$state")
+        mapfile -t changes < <(awk -v img="^/run/tmp[.][^/]+/etc" -v state="$state" '
+            /^Only in / { sub(/^Only in /, ""); dir = $0; sub(/: .*/, "", dir); name = $0; sub(/^[^:]*: /, "", name)
+                kind = (dir ~ img) ? "-" : "+"; sub(img, "/etc", dir); sub(state, "/etc", dir)
+                print kind dir "/" name; next }
+            { n = split($0, w, " "); for (i = 1; i <= n; i++) if (w[i] ~ img) { sub(img, "/etc", w[i]); print "~" w[i]; break } }
+        ' <<< "$out" | grep -vE '^.(/etc/machine-id|/etc/\.updated|/etc/\.pwd\.lock|/etc/ssh/ssh_host_.*|/etc/(passwd|shadow|group|gshadow|subuid|subgid)-)$')
+    fi
+    mutable=$(find /var/lib/extensions.mutable/etc -mindepth 1 \( -type f -o -type l \) 2> /dev/null | wc -l)
+    if (( ${#changes[@]} == 0 && mutable == 0 )); then ok etc-drift "/etc is the image's"; return; fi
+    warn etc-drift "${#changes[@]} change(s) from the image's /etc (+ added, - removed, ~ changed)${changes[*]:+: $(some "${changes[@]}")}$( ((mutable)) && echo "; $mutable file(s) written while a confext was merged")"
+}
+
+check_units() {
+    local failed
+    mapfile -t failed < <(systemctl --failed --no-legend --plain 2> /dev/null | awk '{print $1}')
+    if (( ${#failed[@]} )); then warn failed-units "$(some "${failed[@]}")"; else ok failed-units "none"; fi
+}
+
+check_time() {
+    if [[ $(timedatectl show -p NTPSynchronized --value 2> /dev/null) == yes ]]; then ok time "synchronised"
+    else warn time "not synchronised"; fi
+}
+
+check_disk() {
+    local m used
+    for m in /sysroot /var; do
+        mountpoint -q "$m" || [[ $m == /var ]] || continue
+        used=$(df --output=pcent "$m" 2> /dev/null | tail -n 1 | tr -dc 0-9)
+        [[ -n $used ]] || continue
+        if (( 100 - used < 10 )); then warn "disk $m" "$((100 - used))% free"; else ok "disk $m" "$((100 - used))% free"; fi
+    done
+}
+
+check_smart() {
+    command -v smartctl > /dev/null || { ok smart "smartctl not installed"; return; }
+    local d out good=() bad=() none=()
+    for d in $(lsblk -dno NAME,TYPE | awk '$2 == "disk" && $1 !~ /^(zram|loop)/ {print $1}'); do
+        out=$(smartctl -H "/dev/$d" 2>&1)
+        if grep -qE 'result: PASSED|Health Status: OK' <<< "$out"; then good+=("$d")
+        elif grep -qE 'result: FAILED|FAILING' <<< "$out"; then bad+=("$d")
+        else none+=("$d"); fi
+    done
+    if (( ${#bad[@]} )); then fail smart "failing: ${bad[*]}"
+    else ok smart "healthy: ${good[*]:-none}${none[*]:+; no SMART: ${none[*]}}"; fi
+}
+
+check_users() {
+    local user hash with=() empty=() root
+    while IFS=: read -r user hash _; do
+        case $hash in
+            '') empty+=("$user") ;;
+            '!'* | '*'*) ;;
+            *) with+=("$user") ;;
+        esac
+        [[ $user == root ]] && root=$hash
+    done < <(getent shadow)
+    if (( ${#empty[@]} )); then fail passwords "no password at all: ${empty[*]}"
+    else ok passwords "set for: ${with[*]:-nobody}; wheel: $(getent group wheel | cut -d: -f4 | grep . || echo nobody)"; fi
+    case ${root-} in
+        '!'* | '*'*) ok root "password locked" ;;
+        '') ;;
+        *) warn root "has a password" ;;
+    esac
+}
+
+check_secure_boot
+check_boot_chain
+check_lockdown
+check_tpm
+check_kargs
+check_sysctl
+check_firewall
+check_sshd
+check_selinux
+check_signature_policy
+check_bootc
+check_extensions
+check_etc_drift
+check_units
+check_time
+check_disk
+check_smart
+check_users
+
+if (( json )); then
+    printf '%s\n' "${results[@]}" | jq -Rn '[inputs | split("\t") | {status: .[0], check: .[1], detail: .[2]}]'
+else
+    for r in "${results[@]}"; do
+        IFS=$'\t' read -r status name detail <<< "$r"
+        printf '%-4s %-15s %s\n' "$status" "$name" "$detail"
+    done
+fi
+nok=0 nwarn=0 nfail=0
+for r in "${results[@]}"; do
+    case ${r%%$'\t'*} in ok) nok=$((nok + 1)) ;; WARN) nwarn=$((nwarn + 1)) ;; FAIL) nfail=$((nfail + 1)) ;; esac
+done
+(( json )) || echo "$nok ok, $nwarn WARN, $nfail FAIL"
+(( nfail == 0 ))

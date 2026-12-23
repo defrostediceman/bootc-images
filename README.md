@@ -57,6 +57,18 @@ The minimal Fedora bootc system, changed in these ways:
   hours. Give it your own schedule first.
 - `fstrim.timer` trims weekly what `/proc/self/mountinfo` lists, so the root partition beneath composefs (through its `/etc` or `/var` mount)
   & the boot partition. Stock `fstrim.service` reads only `/etc/fstab` once there is one, which would miss them.
+- **`run0 novatron-audit`** reports a machine's security & drift, a line per check (`ok`, `WARN` or `FAIL`), & exits 1
+  on any `FAIL`; `--json` prints them as a JSON array. It checks Secure Boot, systemd-boot & a UKI, shim, kernel
+  lockdown, a TPM 2.0, the kargs.d arguments on the command line, the hardening sysctls (or which `/etc/sysctl.d` file
+  overrides each), the firewall & its machine rules, SSH's effective settings, SELinux & this boot's denials, the
+  container signature policy for the booted image, bootc's booted, staged & rollback images & the update timer, that
+  every merged sysext & confext is signed, failed units, time sync, free space on `/sysroot` & `/var`, SMART health,
+  `wheel`, passwords & root's lock. What a VM or a machine lacks, such as a TPM, is a `WARN`, not a `FAIL`.
+  - `/etc` drift: bootc's composefs keeps the image's `/etc` under the writable one it binds over it, so a bind of `/`
+    alone, in a private mount namespace, shows the image's, to compare with the deployment's own
+    (`/sysroot/state/deploy/<digest>/etc`). Files the machine writes for itself (`machine-id`, SSH host keys, the
+    `passwd`-style backups) are left out, & what was written while a confext was merged is counted from
+    `/var/lib/extensions.mutable/etc`. A confext's own files are not drift. On ostree it is `ostree admin config-diff`.
 - Login shells also read `/usr/lib/profile.d/*.sh`, so a sysext, which cannot reach `/etc/profile.d`, can add to them.
 - Home directories under `/var/home` get the right SELinux labels.
 
