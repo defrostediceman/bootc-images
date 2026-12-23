@@ -342,7 +342,7 @@ if [[ $mode == disk ]]; then
     dev=$(losetup -fP --show "$out")
 else
     [[ -b $out ]] || fail "$out is not a disk"
-    ! findmnt -rno SOURCE | grep -q "^$out" || fail "$out is in use"
+    ! grep -q "^$out" <<< "$(findmnt -rno SOURCE)" || fail "$out is in use"
     bootc install to-disk --composefs-backend "${extra[@]}" "$out"
     udevadm settle || true
     dev=$out
