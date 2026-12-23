@@ -62,8 +62,14 @@ dnf -y upgrade bootc
 dnf -y install --setopt=install_weak_deps=False \
     dracut e2fsprogs efibootmgr hostname iproute jq less mokutil nftables openssh-server podman \
     policycoreutils polkit qemu-guest-agent selinux-policy-targeted skopeo smartmontools systemd-boot-unsigned \
-    systemd-container systemd-networkd systemd-resolved tzdata util-linux vim-minimal
+    systemd-container systemd-networkd systemd-resolved tzdata util-linux vim-minimal zram-generator
 dnf clean all
+
+# run0 does what these did, with no setuid program
+rm /usr/bin/su /usr/bin/pkexec /usr/bin/chsh /usr/bin/chfn /usr/bin/newgrp /usr/bin/pam_timestamp_check
+suid=$(find / -xdev -perm /6000 -type f | sort | xargs)
+want="/usr/bin/chage /usr/bin/gpasswd /usr/bin/mount /usr/bin/passwd /usr/bin/umount /usr/bin/unix_chkpwd /usr/lib/polkit-1/polkit-agent-helper-1"
+[ "$suid" = "$want" ] || { echo "setuid or setgid files: $suid" >&2; exit 1; }
 
 # An update or sysext from novatron's registry must carry novatron's signature; other images are as Fedora has them.
 # In /usr, so a machine has it from its first boot & every update, & no /etc file of a machine's can keep an old one.

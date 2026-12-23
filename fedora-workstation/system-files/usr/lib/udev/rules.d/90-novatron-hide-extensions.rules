@@ -1,0 +1,4 @@
+# Extension images & composefs are loop devices nobody mounts by hand: hide them from Disks & Nautilus
+SUBSYSTEM=="block", KERNEL=="loop*", ENV{ID_FS_TYPE}=="erofs|squashfs|DM_verity_hash", ENV{UDISKS_IGNORE}="1"
+SUBSYSTEM=="block", KERNEL=="loop*", ATTRS{loop/backing_file}=="*/stowah/*|*/extensions/*|*/confexts/*|*/composefs/*", ENV{UDISKS_IGNORE}="1"
+SUBSYSTEM=="block", KERNEL=="dm-*", ENV{DM_NAME}=="*-verity", ENV{UDISKS_IGNORE}="1"

@@ -23,7 +23,7 @@ esac
 dnf -y install --setopt=install_weak_deps=False \
     adwaita-sans-fonts bash-completion bolt flatpak fprintd fprintd-pam fwupd fwupd-efi gdm gnome-control-center gnome-shell \
     NetworkManager udisks2 \
-    NetworkManager-wifi opensc pam-u2f pamu2fcfg pcsc-lite pcsc-lite-ccid thermald yubikey-manager \
+    NetworkManager-wifi opensc pam-u2f pamu2fcfg pcsc-lite pcsc-lite-ccid systemd-oomd-defaults thermald yubikey-manager \
     pipewire-pulseaudio power-profiles-daemon upower libcamera libcamera-ipa pipewire-plugin-libcamera \
     alsa-sof-firmware alsa-ucm amd-ucode-firmware bluez cirrus-audio-firmware intel-audio-firmware intel-gpu-firmware \
     intel-npu-firmware intel-vsc-firmware iwlbluetooth-firmware iwlwifi-mld-firmware iwlwifi-mvm-firmware linux-firmware \
@@ -74,7 +74,8 @@ networkd=(systemd-networkd.service systemd-networkd.socket systemd-networkd-wait
 systemctl disable "${networkd[@]}"
 systemctl mask "${networkd[@]}"
 systemctl enable NetworkManager.service NetworkManager-wait-online.service gdm.service bluetooth.service nm-etc-connections.service \
-    pcscd.socket thermald.service fwupd-refresh.timer novatron-flatpak-preinstall.service novatron-authselect.service novatron-dconf.service
+    pcscd.socket thermald.service fwupd-refresh.timer novatron-flatpak-preinstall.service novatron-authselect.service novatron-dconf.service \
+    systemd-oomd.service
 systemctl set-default graphical.target
 # fingerprint login & run0 where a reader is & a finger enrolled (Settings → Users), & a YubiKey (or other FIDO key)
 # where one is registered with pamu2fcfg in ~/.config/Yubico/u2f_keys; a password still works. Installed machines get
@@ -95,7 +96,8 @@ for u in systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-
     systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket; do
     [ "$(systemctl is-enabled "$u" 2> /dev/null)" = masked ] || { echo "$u is not masked" >&2; exit 1; }
 done
-rpm -q bluez power-profiles-daemon upower libcamera-ipa pipewire-plugin-libcamera > /dev/null
+rpm -q bluez power-profiles-daemon upower libcamera-ipa pipewire-plugin-libcamera systemd-oomd-defaults > /dev/null
+udevadm verify --resolve-names=never /usr/lib/udev/rules.d/90-novatron-hide-extensions.rules
 [ "$(uname -m)" != x86_64 ] || test -e /usr/lib64/dri/iHD_drv_video.so
 systemctl -q is-enabled NetworkManager.service gdm.service bluetooth.service nm-etc-connections.service
 fw=/usr/lib/firmware
