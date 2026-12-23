@@ -120,6 +120,8 @@ seal-uki name out="output/uki":
             (( ${#parts[@]} )) && break
             sleep 0.2
         done
+        (( ${#parts[@]} )) || { partx -u "$dev" || true; parts=("$dev"p*); }
+        (( ${#parts[@]} )) || { echo "no partitions on $dev:" >&2; lsblk "$dev" >&2; exit 1; }
         entries=()
         for p in "$dev"p*; do
             mount -o ro "$p" /run/p 2> /dev/null || continue
