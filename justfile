@@ -114,6 +114,12 @@ seal-uki name out="output/uki":
         mkdir /run/p
         trap "umount /run/p 2> /dev/null || true; losetup -d $dev" EXIT
         shopt -s nullglob
+        # the host makes the partition nodes after losetup returns
+        for _ in $(seq 50); do
+            parts=("$dev"p*)
+            (( ${#parts[@]} )) && break
+            sleep 0.2
+        done
         entries=()
         for p in "$dev"p*; do
             mount -o ro "$p" /run/p 2> /dev/null || continue
