@@ -162,6 +162,7 @@ jobs:
           name: cockpit
           version: ${{ steps.cockpit.outputs.version }}
           tree: ${{ runner.temp }}/cockpit/tree
+          file-contexts: ${{ runner.temp }}/cockpit/file_contexts
           arch: ${{ matrix.arch == 'amd64' && 'x86-64' || 'arm64' }}
           id: fedora
           version-id: "45"

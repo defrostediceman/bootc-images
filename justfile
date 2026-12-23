@@ -1030,7 +1030,8 @@ nvidia out="output/nvidia":
 _sysext-base name:
     @if [[ "{{ name }}" == workstation ]]; then echo {{ WORKSTATION_IMAGE }}; else echo {{ TEST_IMAGE }}; fi
 
-# Build the tree of sysexts/NAME, a sysext of packages, for its built base into OUT/tree, & its version into OUT/version:
+# Build the tree of sysexts/NAME, a sysext of packages, for its built base into OUT/tree, its version into OUT/version
+# & the base's SELinux file contexts into OUT/file_contexts:
 # a hash of its packages, its base's & sysexts/NAME/
 sysext-tree name out:
     #!/usr/bin/env bash
@@ -1048,6 +1049,8 @@ sysext-tree name out:
         stat -c '%n %a' "$f"
         if [[ -L $f ]]; then readlink "$f"; else cat "$f"; fi
     done | sha256sum)
+    # the base's SELinux file contexts label it, with any module the base carries for it (cockpit's, say)
+    {{ podman }} run --rm "$base" cat /etc/selinux/targeted/contexts/files/file_contexts > "{{ out }}/file_contexts"
     # its base's packages too: one built on another base is another version
     { echo "$src"; {{ podman }} run --rm -v "$built:/b:ro" --security-opt label=disable quay.io/fedora/fedora:45 cat /b/packages
         {{ podman }} run --rm "$base" rpm -qa | LC_ALL=C sort; } |
@@ -1070,7 +1073,7 @@ sysext-pack name out:
     # its sockets & services are there for systemctl at once
     [[ {{ name }} != cockpit ]] || reload=1
     EXT_NAME={{ name }} EXT_VERSION=$v EXT_TREE="{{ out }}/tree" EXT_ARCH=$arch EXT_ID=$id EXT_VERSION_ID=45 \
-        EXT_RELOAD_MANAGER=$reload EXT_RESTART_UNITS=$restart \
+        EXT_RELOAD_MANAGER=$reload EXT_RESTART_UNITS=$restart EXT_FILE_CONTEXTS="{{ out }}/file_contexts" \
         {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-build "{{ out }}"
     if [[ -n ${EXT_SIGNING_KEY:-} ]]; then
         cert=${EXTENSION_CERT:-$(ls fedora/system-files/usr/lib/verity.d/*.crt)}
