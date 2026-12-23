@@ -1364,6 +1364,8 @@ test-cockpit raw cert:
     login() {
         curl -sk -o /dev/null -w '%{http_code}' -u "$1:$2" https://localhost:9090/cockpit/login
     }
+    # for the checks' own shells
+    export -f login
     EOF
 
     read -r -d '' runtime << 'EOF' || true
@@ -1387,7 +1389,8 @@ test-cockpit raw cert:
     check "the novatron firewall drops what it does not let in, & 9090 is not let in" bash -c 'nft list chain inet novatron input | grep -q "policy drop;" && ! nft list table inet novatron | grep -q 9090'
     mkdir -p /etc/nftables
     printf '%s\n' 'table inet cockpit_nftables' 'delete table inet cockpit_nftables' \
-        'table inet cockpit_nftables { chain input { type filter hook input priority filter; policy accept; tcp dport 9090 accept; } }' \
+        'table inet cockpit_nftables {' '    chain input {' '        type filter hook input priority filter; policy accept;' \
+        '        tcp dport 9090 accept' '    }' '}' \
         > /etc/nftables/cockpit-nftables.nft
     check "cockpit-nftables loads its table beside novatron's" bash -c 'systemctl start cockpit-nftables || { journalctl -b --no-pager -o cat -u cockpit-nftables | tail -n 20; journalctl -b --no-pager -o cat -k -g avc | tail -n 10; false; }; nft list table inet cockpit_nftables && nft list chain inet novatron input | grep -q "policy drop;"'
     check "& a reload of the novatron firewall leaves it" bash -c 'systemctl reload novatron-firewall && nft list table inet cockpit_nftables > /dev/null && systemctl reload cockpit-nftables && nft list chain inet novatron input | grep -q "policy drop;"'
