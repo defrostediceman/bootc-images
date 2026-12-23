@@ -84,11 +84,17 @@ systemctl set-default graphical.target
 authselect current | grep -qx -- '- with-fingerprint'
 authselect current | grep -qx -- '- with-pam-u2f'
 
-# FlatPark trusts only its pinned key, & offers none of Flathub's apps: Flathub's build of an app wins
+# FlatPark trusts only its pinned keys (the first & its 2026-11 successor), & offers none of Flathub's apps:
+# Flathub's build of an app wins
 repo=/usr/share/flatpak/remotes.d/flatpark.flatpakrepo
-fpr=$(sed -n 's/^GPGKey=//p' "$repo" | base64 -d | gpg --show-keys --with-colons 2> /dev/null | awk -F: '$1 == "fpr" { print $10 }' | head -1)
-keys=$(sed -n 's/^GPGKey=//p' "$repo" | base64 -d | gpg --show-keys --with-colons 2> /dev/null | grep -c '^pub:')
-[ "$fpr" = A2A6AE245C8B2FC3A5CCCC5487283E7A6DFC22BC ] && [ "$keys" = 1 ] || { echo "FlatPark's key is not the pinned one: $fpr ($keys keys)" >&2; exit 1; }
+GNUPGHOME=$(mktemp -d)
+export GNUPGHOME
+fpr=$(sed -n 's/^GPGKey=//p' "$repo" | base64 -d | gpg --show-keys --with-colons 2> /dev/null |
+    awk -F: '$1 == "pub" { p = 1; next } $1 == "fpr" && p { print $10; p = 0 }' | sort | xargs)
+rm -rf "$GNUPGHOME"
+unset GNUPGHOME
+want="A2A6AE245C8B2FC3A5CCCC5487283E7A6DFC22BC C7907AB1A4C3CF08614A882FCB843F54736642EF"
+[ "$fpr" = "$want" ] || { echo "FlatPark's keys are not the pinned ones: $fpr" >&2; exit 1; }
 filter=/usr/share/flatpak/flatpark.filter
 : > "$filter"
 flatpak remote-ls --system --app --columns=application flathub | sort -u > /tmp/flathub
