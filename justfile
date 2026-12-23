@@ -151,6 +151,8 @@ test-uki name cert confext="" confext_cert="":
         --file /etc/credstore/stowah.registry=/work/registry:0600 --var-tree /work/tree "${ext[@]}" \
         -- --allow-missing-verity --skip-fetch-check --target-imgref "$repo:{{ version }}" --root-ssh-authorized-keys /work/key.pub
     [[ -O $work/disk.raw ]] || { echo "boot: bootc replaced $work/disk.raw" >&2; exit 1; }
+    # as if copied onto a bigger disk: the root partition grows into the rest at boot
+    truncate -s 20G "$work/disk.raw"
 
     tools=localhost/novatron-uki-test
     {{ podman }} build -q -t "$tools" - > /dev/null << 'EOT'
@@ -199,6 +201,8 @@ test-uki name cert confext="" confext_cert="":
     }
     check "no failed units" bash -c 'systemctl is-system-running --wait; [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
     check "Secure Boot is on" bash -c 'mokutil --sb-state | grep -qx "SecureBoot enabled"'
+    check "the root grew to fill a bigger disk" bash -c '[ "$(systemctl show -P Result novatron-growroot)" = success ] && df -BG --output=size /sysroot | tail -1 | tee /dev/stderr | awk "{exit !(\$1+0 >= 18)}"'
+    check "the kernel is hardened from its command line" bash -c 'for a in init_on_alloc=1 slab_nomerge randomize_kstack_offset=on vsyscall=none page_alloc.shuffle=1; do grep -qw -- "$a" /proc/cmdline || { echo "missing $a" >&2; exit 1; }; done; journalctl -k -b -o cat | grep -q "heap alloc:on"'
     check "the UKI's command line has the composefs digest & no root" bash -c 'cat /proc/cmdline; grep -qE "composefs(\.digest)?=[^ ]*[0-9a-f]{64}" /proc/cmdline && ! grep -q "root=" /proc/cmdline'
     check "the UKI's stub started it, from systemd-boot" bash -c 'v=/sys/firmware/efi/efivars; tr -d "\\0" < $v/StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f | tee /dev/stderr | grep -aq systemd-stub && echo && tr -d "\\0" < $v/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f | tee /dev/stderr | grep -aq systemd-boot'
     check "it follows the sealed tag" bash -c 'bootc status --format=json | tee /dev/stderr | grep -qF "\"$0\"" ' "$TARGET"

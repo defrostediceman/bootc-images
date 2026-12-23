@@ -48,6 +48,11 @@ The minimal Fedora bootc system, changed in these ways:
     (`/usr/lib/modprobe.d/60-novatron-blacklist.conf`; a machine replaces it with its own of that name);
   - no core dumps kept;
   - SSH by key only, root's too.
+  - kernel arguments sealed into the UKI (`/usr/lib/bootc/kargs.d/10-hardening.toml`): memory zeroed when allocated,
+    slab caches kept apart, a random kernel stack offset per syscall, no legacy vsyscall page & a shuffled page
+    allocator.
+- `novatron-growroot.service` grows the root partition & its file system (ext4 or XFS) to the end of the disk at
+  boot, so a disk from `novatron-provision disk` can be copied onto a bigger one. Only the last partition grows.
 - `bootc-fetch-apply-updates.timer` works on composefs, where the stock one is always skipped. It is not enabled: turned on as it is, it updates and reboots an hour after boot and every eight
   hours. Give it your own schedule first.
 - Login shells also read `/usr/lib/profile.d/*.sh`, so a sysext, which cannot reach `/etc/profile.d`, can add to them.
