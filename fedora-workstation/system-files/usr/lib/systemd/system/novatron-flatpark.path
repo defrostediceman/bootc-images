@@ -1,0 +1,8 @@
+[Unit]
+Description=Set up FlatPark for sandboxed app stores once the system Flatpak repo exists
+
+[Path]
+PathExists=/var/lib/flatpak/repo/config
+
+[Install]
+WantedBy=paths.target

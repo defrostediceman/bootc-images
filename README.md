@@ -132,6 +132,8 @@ Files. They come from Flatpak or sysexts.
 - PipeWire & WirePlumber, with PipeWire's PulseAudio server, which GNOME's sound settings use.
 - Flatpak, with Flathub & FlatPark (vendor releases as extra-data, signed by its own key) as system remotes, from
   `/usr/share/flatpak/remotes.d`.
+  FlatPark's key is pinned at build, & its filter (`/usr/share/flatpak/flatpark.filter`, made at each build) hides the
+  apps Flathub also has, so Flathub's build wins. `novatron-flatpark` gives the filter & keys to sandboxed stores (Bazaar).
 - **Preinstalled Flatpaks:** none by default. A machine's confext names them in `/etc/flatpak/preinstall.d/*.preinstall`
   (or an image built on this one in `/usr/share/flatpak/preinstall.d`), such as `[Flatpak Preinstall org.gnome.Loupe]`
   with `Branch=stable` & `CollectionID=org.flathub.Stable`; see `man flatpak-preinstall`. `novatron-flatpak-preinstall`
