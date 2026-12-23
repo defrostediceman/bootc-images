@@ -1,0 +1,7 @@
+// wheel may use smart cards through pcscd, a YubiKey's OpenPGP card from gpg-agent outside the session too
+polkit.addRule(function(action, subject) {
+    if ((action.id == "org.debian.pcsc-lite.access_pcsc" || action.id == "org.debian.pcsc-lite.access_card") &&
+        subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});

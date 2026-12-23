@@ -44,15 +44,21 @@ The minimal Fedora bootc system, changed in these ways:
     confext item sets `check = "systemctl reload novatron-firewall"`, so a new confext takes effect without a reboot.
     Forwarded & outbound traffic are left alone, for containers, VMs & routers;
   - sysctls (`/usr/lib/sysctl.d/60-novatron-hardening.conf`): kernel pointers & `dmesg` hidden, no unprivileged BPF or
-    perf, no SysRq or kexec, stricter `ptrace` & FIFO/file protections, no ICMP redirects or source routing. A router
-    overrides the redirect lines in `/etc/sysctl.d`;
+    perf, no SysRq or kexec, stricter `ptrace` & FIFO/file protections, io_uring for root only, more mmap randomness (where the kernel allows it),
+    no ICMP redirects or source routing, martians logged. A router overrides the redirect lines in `/etc/sysctl.d`;
   - rare network protocols, FireWire, rare filesystems & test drivers never load
     (`/usr/lib/modprobe.d/60-novatron-blacklist.conf`; a machine replaces it with its own of that name);
   - no core dumps kept;
-  - SSH by key only, root's too.
+  - SSH by key only, root's too;
+  - no `su`, `chsh`, `chfn`, `newgrp` or `pam_timestamp_check`: run0 does their work, with no setuid program (`pkexec`
+    stays, for Cockpit's administrative access);
+  - no LLMNR in resolved (`/usr/lib/systemd/resolved.conf.d/50-novatron.conf`);
+  - zram swap, half the RAM up to 16 GiB (`/usr/lib/systemd/zram-generator.conf`).
   - kernel arguments sealed into the UKI (`/usr/lib/bootc/kargs.d/10-hardening.toml`): memory zeroed when allocated,
-    slab caches kept apart, a random kernel stack offset per syscall, no legacy vsyscall page & a shuffled page
-    allocator.
+    slab caches kept apart, a random kernel stack offset per syscall, no legacy vsyscall page, a shuffled page
+    allocator & `/proc/PID/mem` writes only by a process that may ptrace it. Signed UKI add-ons a machine turns on add
+    more: `sig-enforce` (only signed modules, also with Secure Boot off: enrol the MOK first, for the NVIDIA sysext) &
+    `early-dma-off` (no PCI DMA before the IOMMU is up: boot it once by hand, as it hangs some hardware).
 - `novatron-growroot.service` grows the root partition & its file system (ext4 or XFS) to the end of the disk at
   boot, so a disk from `novatron-provision disk` can be copied onto a bigger one. Only the last partition grows.
 - `bootc-fetch-apply-updates.timer` works on composefs, where the stock one is always skipped. It is not enabled: turned on as it is, it updates and reboots an hour after boot and every eight
@@ -109,6 +115,10 @@ Files. They come from Flatpak or sysexts.
 - mDNS through the firewall, for finding printers, casting & `.local` names.
 - fprintd, with authselect's `with-fingerprint`: where there is a reader, enrol a finger in Settings → Users, & GDM, the
   lock screen & `run0` take it as well as the password.
+- authselect's `with-faillock`: three wrong passwords lock an account for ten minutes (root is never locked).
+- systemd-oomd ends the session's heaviest cgroup under sustained memory pressure, before the kernel's OOM killer.
+- Disks & Nautilus do not show the loop devices of extensions & composefs; wheel may use smart cards through pcscd
+  (a YubiKey's OpenPGP card); Wi-Fi uses a random MAC per network that stays the same there.
 - `novatron-authselect.service` enables the authselect features of `/usr/lib/novatron/authselect-features` (or a
   machine's own `/etc/novatron/authselect-features`) at boot where they are missing: bootc keeps a machine's own PAM
   files over a new image's, so a feature the image adds would otherwise never reach a machine already installed.
@@ -188,7 +198,7 @@ initramfs & a command line with the composefs digest of the image, so the kernel
 - The command line holds `rw`, the digest & the hardening arguments of `/usr/lib/bootc/kargs.d`: the root partition is
   found by its type.
 - **UKI add-ons:** each image carries signed add-ons, listed in `fedora/uki-addons.conf`, in `/usr/lib/novatron/uki-addons`:
-  `nosmt`, `init-on-free`, `iommu-strict`, `debugfs-off`, `no-nouveau` & `lockdown`. A machine turns them on by
+  `nosmt`, `init-on-free`, `iommu-strict`, `debugfs-off`, `no-nouveau`, `lockdown`, `sig-enforce` & `early-dma-off`. A machine turns them on by
   naming them, one a line, in `/etc/novatron/uki-addons` (its confext); `novatron-uki-addons.service` puts them on the
   ESP, in `/loader/addons`, & takes away the ones no longer named, for the next boot. systemd-stub adds an add-on's
   arguments only if the MOK signed it, so the command line stays one novatron signed. A machine's stowah confext item
