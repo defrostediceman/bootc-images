@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Compile every dconf database from its keyfiles, always. authselect's `dconf update` writes them into the writable
+# layer over /etc, where a copy would hide the compiled database of every later confext; `dconf update` itself skips
+# a database newer than its folder, which a confext's need not be.
+set -euo pipefail
+shopt -s nullglob
+for dir in /etc/dconf/db/*.d/; do
+    db=${dir%.d/}
+    dconf compile "$db.new" "$dir"
+    mv -f "$db.new" "$db"
+    echo "compiled ${db##*/}"
+done

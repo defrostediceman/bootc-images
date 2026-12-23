@@ -257,7 +257,7 @@ test-uki name cert confext="" confext_cert="":
     }
     check "no failed units" bash -c 'systemctl is-system-running --wait; [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
     check "Secure Boot is on" bash -c 'mokutil --sb-state | grep -qx "SecureBoot enabled"'
-    check "the root grew to fill a bigger disk" bash -c '[ "$(systemctl show -P Result novatron-growroot)" = success ] && df -BG --output=size /sysroot | tail -1 | tee /dev/stderr | awk "{exit !(\$1+0 >= 18)}"'
+    check "the root grew to fill a bigger disk" bash -c '[ "$(systemctl show -P Result novatron-growroot)" = success ] && df -BG --output=size /sysroot | tail -1 | tee /dev/stderr | awk "{exit !(\$1+0 >= 18)}" || { journalctl -b -o cat -u novatron-growroot >&2; lsblk -b -o NAME,SIZE,PTTYPE,MOUNTPOINTS >&2; exit 1; }'
     check "the kernel is hardened from its command line" bash -c 'for a in init_on_alloc=1 slab_nomerge randomize_kstack_offset=on vsyscall=none page_alloc.shuffle=1; do grep -qw -- "$a" /proc/cmdline || { echo "missing $a" >&2; exit 1; }; done; journalctl -k -b -o cat | grep -q "heap alloc:on"'
     check "the UKI's command line has the composefs digest & no root" bash -c 'cat /proc/cmdline; grep -qE "composefs(\.digest)?=[^ ]*[0-9a-f]{64}" /proc/cmdline && ! grep -q "root=" /proc/cmdline'
     check "the UKI's stub started it, from systemd-boot" bash -c 'v=/sys/firmware/efi/efivars; tr -d "\\0" < $v/StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f | tee /dev/stderr | grep -aq systemd-stub && echo && tr -d "\\0" < $v/LoaderInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f | tee /dev/stderr | grep -aq systemd-boot'
@@ -769,6 +769,9 @@ test-workstation *exts:
         return 1
     }
     check "GDM shows its greeter" greeter
+    check "fingerprint & FIDO key login are on" bash -c '[ "$(systemctl show -P Result novatron-authselect)" = success ] && authselect current | grep -qx -- "- with-fingerprint" && authselect current | grep -qx -- "- with-pam-u2f"'
+    check "the dconf databases are compiled from their keyfiles at boot" bash -c '[ "$(systemctl show -P Result novatron-dconf)" = success ] && journalctl -b -o cat -u novatron-dconf | grep -qx "compiled distro"'
+    check "a machine missing them gets them back at boot" bash -c 'authselect disable-feature with-pam-u2f > /dev/null && /usr/libexec/novatron-authselect | grep -qx "enabled with-pam-u2f" && authselect current | grep -qx -- "- with-pam-u2f"'
     dev=$(nmcli -g DEVICE,TYPE device | awk -F: '$2 == "ethernet" { print $1; exit }')
     check "NetworkManager owns the wired link" bash -c "systemctl is-active NetworkManager && [ \"\$(nmcli -g GENERAL.STATE device show '$dev')\" = '100 (connected)' ]"
     check "networkd does not run" bash -c '! systemctl is-active systemd-networkd.service systemd-networkd-resolve-hook.socket systemd-networkd-varlink.socket && ! pgrep -x systemd-networkd'
@@ -827,6 +830,7 @@ test-workstation *exts:
                 check "Ghostty runs" bash -c 'ghostty --version | grep "^Ghostty "'
                 check "Firefox Beta runs" bash -c 'firefox-beta --version | grep -E "^Mozilla Firefox [0-9.]+b[0-9]+$"'
                 check "Nautilus runs" nautilus_runs
+                check "GNOME Disks is there" test -x /usr/bin/gnome-disks
                 ;;
         esac
         rm -f "/run/extensions/$f" "/run/verity.d/${f%.raw}.crt"

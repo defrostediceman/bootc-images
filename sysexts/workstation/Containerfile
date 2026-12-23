@@ -27,7 +27,7 @@ printf '%s\n' '[mozilla]' 'name=Mozilla' 'baseurl=https://packages.mozilla.org/r
 rpm -qa | sort > /tmp/before
 find /etc/systemd -type l | sort > /tmp/links-before
 semodule -l | sort > /tmp/modules-before
-dnf -y install --setopt=install_weak_deps=False nautilus ghostty firefox-beta gnome-extensions-app \
+dnf -y install --setopt=install_weak_deps=False nautilus ghostty firefox-beta gnome-disk-utility gnome-extensions-app \
     gnome-shell-extension-appindicator gnome-shell-extension-background-logo gnome-shell-extension-blur-my-shell \
     gnome-shell-extension-caffeine gnome-shell-extension-dash-to-dock gnome-shell-extension-just-perfection \
     gnome-shell-extension-launch-new-instance
@@ -50,7 +50,9 @@ EOF
 RUN <<'EOF'
 set -euo pipefail
 rpm -q --qf '[%{FILEFLAGS:fflags}\t%{FILENAMES}\n]' $(< /tmp/added) | awk -F'\t' '$1 !~ /g/ { print $2 }' | sort -u > /tmp/files
-etc=$(grep '^/etc/' /tmp/files | grep -vx /etc/xdg/autostart/localsearch-3.desktop || true)
+# autostart is read from /etc/xdg only, so these stay out: LocalSearch's indexer & GNOME Disks' SMART-failure notifier
+etc=$(grep '^/etc/' /tmp/files | grep -vx -e /etc/xdg/autostart/localsearch-3.desktop \
+    -e /etc/xdg/autostart/org.gnome.SettingsDaemon.DiskUtilityNotify.desktop || true)
 [ -z "$etc" ] || { echo "the packages need files in /etc, which a sysext cannot carry: $etc" >&2; exit 1; }
 grep -E '^/(usr|opt)/' /tmp/files | grep -v '^/usr/lib/\.build-id' > /tmp/owned
 odd=$(grep '[[:space:]"\\]' /tmp/owned || true)
