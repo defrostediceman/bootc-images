@@ -36,7 +36,18 @@ fail() {
     echo "novatron-provision: $*" >&2
     exit 1
 }
-readable() { [[ -f $1 && -r $1 ]] || fail "cannot read $1 (only what is mounted in the container can be read)"; }
+# The container is privileged, so any path is read, the host's too through /proc: the machine file is as trusted as
+# the command line. .. & /proc are refused, as mistakes more likely than not.
+sane() {
+    local p
+    for p in "$1" "$(realpath -sm -- "$1")" "$(realpath -m -- "$1")"; do
+        [[ /$p/ != */../* && $p/ != /proc/* ]] || fail "$1: no .. & nothing in /proc"
+    done
+}
+readable() {
+    sane "$1"
+    [[ -f $1 && -r $1 ]] || fail "cannot read $1"
+}
 
 [[ ${1:-} =~ ^(disk|install)$ && -n ${2:-} ]] || {
     usage >&2
@@ -44,17 +55,28 @@ readable() { [[ -f $1 && -r $1 ]] || fail "cannot read $1 (only what is mounted 
 }
 mode=$1 out=$2
 shift 2
-size=16G hostname="" user="" uid="" groups=() hash="" keys=() files=() confexts=() trees=() seals=() extra=()
+size=16G hostname="" user="" uid="" groups=() hash="" hash_path="" keys=() files=() confexts=() trees=() seals=() extra=()
 
 # what the options & the machine file both fill, so one pass checks them
 set_user() {
-    local g
+    local g gs=()
     IFS=: read -r user uid g <<< "$1"
-    IFS=, read -r -a groups <<< "$g"
+    IFS=, read -r -a gs <<< "$g"
+    groups=()
+    for g in "${gs[@]}"; do [[ -z $g ]] || groups+=("$g"); done
 }
-hash_file() {
-    readable "$1"
-    hash=$(tr -d '\n' < "$1")
+# read once the options have had their say
+hash_file() { hash_path=$1 hash=""; }
+# a later file at the same path replaces the earlier: tmpfiles would keep the first
+add_file() {
+    local i
+    for i in "${!files[@]}"; do
+        if [[ ${files[i]%%=*} == "${1%%=*}" ]]; then
+            files[i]=$1
+            return
+        fi
+    done
+    files+=("$1")
 }
 key_file() {
     readable "$1"
@@ -146,7 +168,8 @@ load_machine() {
                 ;;
             W | S)
                 key=${tv[p]} ln=${tl[p]}
-                [[ ${tt[p]} == S || $key =~ ^[A-Za-z0-9_-]+$ ]] || mfail "$ln" "bad key $key"
+                [[ ${tt[p]} == W && $key =~ ^[A-Za-z0-9_-]+$ ]] || [[ ${tt[p]} == S && $table == seal ]] ||
+                    mfail "$ln" "bad key $key: only [seal]'s may be quoted"
                 [[ -z ${seen[$table.$key]:-} ]] || mfail "$ln" "$key twice"
                 seen[$table.$key]=1
                 ((p += 1))
@@ -180,7 +203,11 @@ load_machine() {
                 eol
                 case $table.$key in
                     .hostname) str && hostname=${vals[0]} ;;
-                    .size) str && size=${vals[0]} ;;
+                    .size)
+                        num
+                        size=${vals[0]}
+                        [[ $vtype == str ]] || size+=G
+                        ;;
                     .confext | .var_tree)
                         [[ $vtype != num ]] || mfail "$ln" "$key must be a string or a list of strings"
                         for f in "${vals[@]}"; do
@@ -190,7 +217,7 @@ load_machine() {
                     user.name) str && user=${vals[0]} ;;
                     user.uid) num && uid=${vals[0]} ;;
                     user.groups) list && groups=("${vals[@]}") ;;
-                    user.password_hash) str && hash=${vals[0]} ;;
+                    user.password_hash) str && hash=${vals[0]} hash_path="" ;;
                     user.password_hash_file) str && hash_file "$(rel "${vals[0]}")" ;;
                     user.ssh_keys) list && keys+=("${vals[@]}") ;;
                     user.ssh_key_files) list && for f in "${vals[@]}"; do key_file "$(rel "$f")"; done ;;
@@ -211,8 +238,14 @@ load_machine() {
     done
     [[ -z ${seen[user.password_hash]:-} || -z ${seen[user.password_hash_file]:-} ]] ||
         fail "$machine: password_hash or password_hash_file, not both"
+    for key in "${!seen[@]}"; do
+        [[ $key != user.* || -n ${seen[user.name]:-} ]] || fail "$machine: [user] needs a name"
+    done
+    local -A paths=()
     for ((f = 1; f <= nf; f++)); do
         [[ -n ${fpath[f]:-} && -n ${fsrc[f]:-} ]] || fail "$machine: [[file]] number $f needs a path & a source"
+        [[ -z ${paths[${fpath[f]}]:-} ]] || fail "$machine: [[file]] ${fpath[f]} twice"
+        paths[${fpath[f]}]=1
         files+=("${fpath[f]}=${fsrc[f]}${fmode[f]:+:${fmode[f]}}")
     done
 }
@@ -253,7 +286,7 @@ while (($#)); do
         --password-hash-file) hash_file "$2" ;;
         --ssh-key) keys+=("$2") ;;
         --ssh-key-file) key_file "$2" ;;
-        --file) files+=("$2") ;;
+        --file) add_file "$2" ;;
         --confext) confexts+=("$2") ;;
         --var-tree) trees+=("$2") ;;
         --seal) seals+=("$2") ;;
@@ -261,6 +294,10 @@ while (($#)); do
     esac
     shift 2
 done
+[[ -z $hash_path ]] || {
+    readable "$hash_path"
+    hash=$(tr -d '\n' < "$hash_path")
+}
 
 [[ -e /run/.containerenv ]] || fail "run it in the image it installs, with podman: see the top of $0"
 [[ -z $hostname || $hostname =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]] || fail "bad hostname $hostname"
@@ -284,10 +321,13 @@ for f in "${files[@]}"; do
     [[ /${BASH_REMATCH[1]}/ != */../* ]] || fail "bad path in --file $f"
     readable "${BASH_REMATCH[3]}"
 done
-for t in "${trees[@]}"; do [[ -d $t ]] || fail "no folder $t"; done
+for t in "${trees[@]}"; do
+    sane "$t"
+    [[ -d $t ]] || fail "no folder $t"
+done
 ((${#seals[@]} == 0)) || [[ $mode == install ]] || fail "--seal needs install: a disk image has no TPM of its machine"
 for x in "${seals[@]}"; do
-    [[ $x =~ ^[a-zA-Z0-9_.-]+=.+$ ]] || fail "bad --seal $x: NAME=FILE"
+    [[ $x =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*=.+$ ]] || fail "bad --seal ${x%%=*}: NAME=FILE, NAME not starting with ."
     readable "${x#*=}"
 done
 ((${#seals[@]} == 0)) || [[ -e /dev/tpmrm0 ]] || fail "no TPM: --seal needs /dev/tpmrm0 (-v /dev:/dev)"
