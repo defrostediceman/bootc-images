@@ -1,0 +1,17 @@
+[Unit]
+Description=Install the Flatpaks named in preinstall.d
+Documentation=man:flatpak-preinstall(1)
+Wants=network-online.target
+After=network-online.target
+ConditionDirectoryNotEmpty=|/etc/flatpak/preinstall.d
+ConditionDirectoryNotEmpty=|/usr/share/flatpak/preinstall.d
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flatpak preinstall --system -y --noninteractive
+# offline at boot, such as a laptop before its Wi-Fi
+Restart=on-failure
+RestartSec=15min
+
+[Install]
+WantedBy=multi-user.target

@@ -16,17 +16,22 @@ files "/usr/lib/modules/$kver/initramfs.img" > /tmp/initrd-base
 rpm -qa | sort > /tmp/before
 
 case $(uname -m) in
-    x86_64) ucode=microcode_ctl ;;
-    *) ucode= ;;
+    x86_64) ucode=microcode_ctl efi=x64 ;;
+    *) ucode= efi=aa64 ;;
 esac
 dnf -y install --setopt=install_weak_deps=False \
-    adwaita-sans-fonts bash-completion bolt flatpak fprintd fprintd-pam gdm gnome-control-center gnome-shell NetworkManager \
+    adwaita-sans-fonts bash-completion bolt flatpak fprintd fprintd-pam fwupd fwupd-efi gdm gnome-control-center gnome-shell \
+    NetworkManager udisks2 \
     NetworkManager-wifi opensc pam-u2f pamu2fcfg pcsc-lite pcsc-lite-ccid thermald yubikey-manager \
     pipewire-pulseaudio power-profiles-daemon upower \
     alsa-sof-firmware alsa-ucm amd-ucode-firmware bluez cirrus-audio-firmware intel-audio-firmware intel-gpu-firmware \
     intel-npu-firmware intel-vsc-firmware iwlbluetooth-firmware iwlwifi-mld-firmware iwlwifi-mvm-firmware linux-firmware \
     realtek-firmware wireless-regdb $ucode
 dnf clean all
+# With Secure Boot, fwupd starts its Fedora-signed EFI program through shim, which it copies beside systemd-boot from here.
+ln -s "../../../lib/shim/shim$efi.efi" "/usr/libexec/fwupd/efi/shim$efi.efi.signed"
+test -e "/usr/libexec/fwupd/efi/shim$efi.efi.signed" -a -e "/usr/libexec/fwupd/efi/fwupd$efi.efi.signed"
+glib-compile-schemas --strict /usr/share/glib-2.0/schemas
 
 [ "$(ls /usr/lib/modules)" = "$kver" ] && [ "$(rpm -qa 'kernel*' | sort)" = "$kernel" ] || { echo "the kernel is not the base's" >&2; exit 1; }
 sha256sum -c --quiet <<< "$sums" || { echo "the kernel, its modules or os-release are not the base's" >&2; exit 1; }
@@ -67,7 +72,7 @@ networkd=(systemd-networkd.service systemd-networkd.socket systemd-networkd-wait
 systemctl disable "${networkd[@]}"
 systemctl mask "${networkd[@]}"
 systemctl enable NetworkManager.service NetworkManager-wait-online.service gdm.service bluetooth.service nm-etc-connections.service \
-    pcscd.socket thermald.service
+    pcscd.socket thermald.service fwupd-refresh.timer novatron-flatpak-preinstall.service
 systemctl set-default graphical.target
 # fingerprint login & run0 where a reader is & a finger enrolled (Settings → Users); a password still works
 authselect enable-feature with-fingerprint
@@ -96,6 +101,9 @@ ls $fw/intel/iwlwifi/iwlwifi-gl-c0-fm-c0-*.ucode.xz $fw/intel/iwlwifi/iwlwifi-so
     $fw/cirrus/cs35l56-b0-dsp1-misc-1028*.wmfw.xz $fw/intel/vsc/ivsc_pkg_*.bin.xz $fw/regulatory.db \
     /usr/share/alsa/ucm2/codecs/cs35l56/init.conf > /dev/null
 [ "$(systemctl get-default)" = graphical.target ]
+systemctl -q is-enabled fwupd-refresh.timer novatron-flatpak-preinstall.service
+[ "$(GSETTINGS_BACKEND=memory gsettings get org.gnome.desktop.media-handling automount-open)" = false ]
+[ "$(GSETTINGS_BACKEND=memory gsettings get org.gnome.desktop.wm.preferences button-layout)" = "'appmenu:minimize,maximize,close'" ]
 EOF
 
 RUN bootc container lint --fatal-warnings

@@ -1,0 +1,24 @@
+[org.gnome.desktop.peripherals.touchpad]
+tap-to-click=true
+disable-while-typing=true
+
+[org.gnome.settings-daemon.plugins.color]
+night-light-enabled=true
+night-light-schedule-automatic=true
+
+[org.gnome.mutter]
+center-new-windows=true
+
+[org.gnome.desktop.wm.preferences]
+button-layout='appmenu:minimize,maximize,close'
+
+[org.gnome.desktop.interface]
+show-battery-percentage=true
+font-name='Adwaita Sans 11'
+
+[org.gnome.desktop.media-handling]
+automount-open=false
+
+[org.gnome.desktop.privacy]
+remove-old-temp-files=true
+remove-old-trash-files=true

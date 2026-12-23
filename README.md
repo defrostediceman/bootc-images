@@ -55,6 +55,8 @@ The minimal Fedora bootc system, changed in these ways:
   boot, so a disk from `novatron-provision disk` can be copied onto a bigger one. Only the last partition grows.
 - `bootc-fetch-apply-updates.timer` works on composefs, where the stock one is always skipped. It is not enabled: turned on as it is, it updates and reboots an hour after boot and every eight
   hours. Give it your own schedule first.
+- `fstrim.timer` trims weekly what `/proc/self/mountinfo` lists, so the root partition beneath composefs (through its `/etc` or `/var` mount)
+  & the boot partition. Stock `fstrim.service` reads only `/etc/fstab` once there is one, which would miss them.
 - Login shells also read `/usr/lib/profile.d/*.sh`, so a sysext, which cannot reach `/etc/profile.d`, can add to them.
 - Home directories under `/var/home` get the right SELinux labels.
 
@@ -93,6 +95,23 @@ Files. They come from Flatpak or sysexts.
   for smart-card use. `bash-completion` for the shell.
 - PipeWire & WirePlumber, with PipeWire's PulseAudio server, which GNOME's sound settings use.
 - Flatpak, with Flathub as a system remote, from `/usr/share/flatpak/remotes.d`.
+- **Preinstalled Flatpaks:** none by default. A machine's confext names them in `/etc/flatpak/preinstall.d/*.preinstall`
+  (or an image built on this one in `/usr/share/flatpak/preinstall.d`), such as `[Flatpak Preinstall org.gnome.Loupe]`
+  with `Branch=stable` & `CollectionID=org.flathub.Stable`; see `man flatpak-preinstall`. `novatron-flatpak-preinstall`
+  runs `flatpak preinstall` at boot once the network is up, & every 15 minutes until it works. Each is installed once:
+  an app a user uninstalls stays gone, updates are `flatpak update`'s, & with no file left at all nothing is removed.
+  stowah's `flatpak` items are the other way: a machine's managed list, installed & updated at each sync. Use preinstall
+  for what an image or confext declares, stowah for what a machine keeps current.
+- **Firmware updates:** fwupd, with `fwupd-refresh.timer` fetching LVFS metadata; no GNOME Software, so it is
+  `fwupdmgr get-updates` & `fwupdmgr update`. Device firmware (docks, keyboards, SSDs...) is written straight away. UEFI
+  firmware is a capsule applied at the next boot: fwupd sets `BootNext` to shim, which it copies beside systemd-boot as
+  `EFI/systemd/shim*.efi` from the image's, & shim starts Fedora's signed `fwupd*.efi`, trusted through Fedora's
+  certificate, so it works with Secure Boot on & no MOK. UDisks finds the boot partition for it. fwupd keeps its own
+  defaults (shim for Secure Boot), so there is no `/etc/fwupd` change: fwupd reads config from `/etc` only.
+- **GNOME defaults**, from `/usr/share/glib-2.0/schemas/zz0-novatron.gschema.override`, none locked: tap to click &
+  no touchpad while typing, Night Light on its automatic schedule, new windows centred, minimise & maximise buttons, the
+  battery percentage, Adwaita Sans, no window opened for inserted media, & old temporary & trash files removed. A
+  user's own settings, & a confext's dconf profile, still win.
 - Adwaita Sans, GNOME's interface font, & Noto Sans.
 - Packages are installed without their weak dependencies, & none of the base's is changed, which the build checks. Fedora's GNOME still needs WebKitGTK (for online accounts &
   the shell's portal login), Evolution Data Server & Samba's client libraries.
@@ -463,7 +482,7 @@ that certificate as a MOK, & checks that shim & systemd-boot started the UKI, wi
 
 `just build-workstation` builds the workstation on the built image. `just workstation-check` checks that it has the
 base's kernel, modules, `os-release` & extension policy, & that its initramfs holds all the base's does. `just
-test-workstation [RAW CERT]...` boots it in a VM and checks GDM, NetworkManager, resolved & Flathub, and that each
+test-workstation [RAW CERT]...` boots it in a VM and checks GDM, NetworkManager, resolved, Flathub, preinstall, fwupd & the GNOME defaults, and that each
 sysext RAW is refused until its CERT is trusted, then merges: the pull requests' run gives it the nvidia & workstation
 sysexts.
 

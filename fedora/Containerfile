@@ -62,7 +62,7 @@ dnf -y upgrade bootc
 dnf -y install --setopt=install_weak_deps=False \
     dracut e2fsprogs efibootmgr hostname iproute jq less mokutil nftables openssh-server podman \
     policycoreutils polkit qemu-guest-agent selinux-policy-targeted skopeo smartmontools systemd-boot-unsigned \
-    systemd-container systemd-networkd systemd-resolved tzdata vim-minimal
+    systemd-container systemd-networkd systemd-resolved tzdata util-linux vim-minimal
 dnf clean all
 
 kver=$(ls /usr/lib/modules)
@@ -74,7 +74,7 @@ done
 
 semodule -i /usr/share/selinux/packages/run0.cil
 systemctl enable sshd systemd-networkd systemd-resolved systemd-timesyncd stowah.service stowah.timer \
-    confext-unmerge shim-update registry-login novatron-firewall novatron-growroot novatron-uki-addons
+    confext-unmerge shim-update registry-login novatron-firewall novatron-growroot novatron-uki-addons fstrim.timer
 rm -rf /boot/efi /run/dnf /run/selinux-policy /var/log/* /var/cache/* /var/lib/*
 EOF
 
