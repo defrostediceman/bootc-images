@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Put the signed UKI add-ons named in /etc/novatron/uki-addons, one a line, on the ESP, where systemd-stub reads them
+# at the next boot, & take away the others this put there. Only add-ons signed for this image are ever copied.
+set -euo pipefail
+src=/usr/lib/novatron/uki-addons
+list=/etc/novatron/uki-addons
+dir=${1:-$(bootctl --print-esp-path)}/loader/addons
+
+want=()
+if [[ -r $list ]]; then
+    while read -r name _; do
+        [[ -z $name || $name == \#* ]] && continue
+        [[ -e $src/$name.addon.efi ]] || { echo "$list: no add-on named $name, in $src" >&2; exit 1; }
+        want+=("$name")
+    done < "$list"
+fi
+
+mkdir -p "$dir"
+for name in "${want[@]}"; do
+    to=$dir/novatron-$name.addon.efi
+    cmp -s "$src/$name.addon.efi" "$to" && continue
+    cp "$src/$name.addon.efi" "$to.new"
+    sync "$to.new"
+    mv -f "$to.new" "$to"
+    echo "turned on $name, from the next boot"
+done
+
+shopt -s nullglob
+for f in "$dir"/novatron-*.addon.efi; do
+    name=${f##*/novatron-}
+    name=${name%.addon.efi}
+    [[ " ${want[*]} " == *" $name "* ]] && continue
+    rm -f "$f"
+    echo "turned off $name, from the next boot"
+done
+sync -f "$dir"

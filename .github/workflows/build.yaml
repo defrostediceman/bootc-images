@@ -52,7 +52,7 @@ jobs:
       - if: matrix.arch == 'amd64'
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qq install -y --no-install-recommends ovmf qemu-system-x86 >/dev/null
+          sudo apt-get -qq install -y --no-install-recommends ovmf qemu-system-x86 swtpm >/dev/null
           sudo chmod 666 /dev/kvm
           just test
       # The nvidia sysext, for this build's kernel: x86-64 only, as NVIDIA's driver is.
@@ -178,6 +178,7 @@ jobs:
       - env:
           MOK_PRIVATE_KEY: ${{ secrets.MOK_PRIVATE_KEY }}
           MOK_CERT_DER: ${{ secrets.MOK_CERT_DER }}
+          PCR_PRIVATE_KEY: ${{ secrets.PCR_PRIVATE_KEY }}
           CONFEXT: ${{ steps.confext.outputs.image }}
           CONFEXT_CERT: ${{ steps.confext.outputs.cert }}
         run: |

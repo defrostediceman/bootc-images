@@ -1,0 +1,14 @@
+[Unit]
+Description=Put the UKI add-ons this machine turns on onto the ESP
+ConditionFirmware=uefi
+RequiresMountsFor=/boot
+After=shim-update.service systemd-confext.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/novatron-uki-addons
+ExecReload=/usr/libexec/novatron-uki-addons
+
+[Install]
+WantedBy=multi-user.target
