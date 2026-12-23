@@ -1030,7 +1030,8 @@ nvidia out="output/nvidia":
 _sysext-base name:
     @if [[ "{{ name }}" == workstation ]]; then echo {{ WORKSTATION_IMAGE }}; else echo {{ TEST_IMAGE }}; fi
 
-# Build the tree of sysexts/NAME, a sysext of packages, for its built base into OUT/tree, & its version into OUT/version:
+# Build the tree of sysexts/NAME, a sysext of packages, for its built base into OUT/tree, its version into OUT/version
+# & the base's SELinux file contexts into OUT/file_contexts:
 # a hash of its packages, its base's & sysexts/NAME/
 sysext-tree name out:
     #!/usr/bin/env bash
@@ -1048,6 +1049,8 @@ sysext-tree name out:
         stat -c '%n %a' "$f"
         if [[ -L $f ]]; then readlink "$f"; else cat "$f"; fi
     done | sha256sum)
+    # the base's SELinux file contexts label it, with any module the base carries for it (cockpit's, say)
+    {{ podman }} run --rm "$base" cat /etc/selinux/targeted/contexts/files/file_contexts > "{{ out }}/file_contexts"
     # its base's packages too: one built on another base is another version
     { echo "$src"; {{ podman }} run --rm -v "$built:/b:ro" --security-opt label=disable quay.io/fedora/fedora:45 cat /b/packages
         {{ podman }} run --rm "$base" rpm -qa | LC_ALL=C sort; } |
@@ -1067,8 +1070,10 @@ sysext-pack name out:
     [[ {{ name }} != workstation ]] || id=novatron-workstation
     # its units start on a merge at runtime, & homebrew-setup.service makes the prefix there & then
     [[ {{ name }} != homebrew ]] || reload=1 restart=homebrew-setup.service
+    # its sockets & services are there for systemctl at once
+    [[ {{ name }} != cockpit ]] || reload=1
     EXT_NAME={{ name }} EXT_VERSION=$v EXT_TREE="{{ out }}/tree" EXT_ARCH=$arch EXT_ID=$id EXT_VERSION_ID=45 \
-        EXT_RELOAD_MANAGER=$reload EXT_RESTART_UNITS=$restart \
+        EXT_RELOAD_MANAGER=$reload EXT_RESTART_UNITS=$restart EXT_FILE_CONTEXTS="{{ out }}/file_contexts" \
         {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-build "{{ out }}"
     if [[ -n ${EXT_SIGNING_KEY:-} ]]; then
         cert=${EXTENSION_CERT:-$(ls fedora/system-files/usr/lib/verity.d/*.crt)}
@@ -1296,6 +1301,176 @@ test-homebrew raw cert:
     up
     checks "$at_boot"
 
+# Check RAW on the built image, in a container: it merges only once CERT is trusted, on any Fedora 45 kernel, its
+# programs find their libraries, & Cockpit finds its pages, the machined & nftables ones too
+cockpit-sysext-test raw cert:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    raw=$(realpath -e -- "{{ raw }}") cert=$(realpath -e -- "{{ cert }}")
+    {{ podman }} run --rm --privileged --security-opt label=disable --tmpfs /run -v /dev:/dev -v "$raw:/ext.raw:ro" \
+        -v "$cert:/verity.crt:ro" {{ TEST_IMAGE }} bash -euo pipefail -c '
+        fail() { echo "FAIL $*" >&2; exit 1; }
+        mount --make-rshared /
+        for d in /usr/lib/verity.d /etc/verity.d; do [[ ! -d $d ]] || mount -t tmpfs none "$d"; done
+        rel=/usr/lib/extension-release.d/extension-release.cockpit
+        mkdir -p /run/extensions
+        ln -s /ext.raw /run/extensions/cockpit.raw
+        systemd-sysext merge --no-reload > /dev/null 2>&1 || true
+        [[ ! -e $rel ]] || fail "it merges with no certificate trusted"
+        install -D -m 0644 /verity.crt /run/verity.d/test.crt
+        systemd-sysext refresh --no-reload
+        [[ -e $rel ]] || fail "it does not merge once its certificate is trusted"
+        grep -qx ID=fedora "$rel" && grep -qx VERSION_ID=45 "$rel" && ! grep -q ^SYSEXT_LEVEL= "$rel" ||
+            fail "it is not for every Fedora 45 kernel: $(tr "\n" " " < "$rel")"
+        missing=$(systemd-dissect --image-policy="*" --list /ext.raw | sed "s|^/||" | grep "^usr/" | while read -r f; do
+            [[ -f /$f && ! -L /$f && $(head -c4 "/$f" | od -An -c | tr -d " ") == 177ELF ]] || continue
+            ldd "/$f" 2> /dev/null | sed -n "s|^\t*\(.*\) => not found|/$f: \1|p"
+        done)
+        [[ -z $missing ]] || fail "libraries not found: $missing"
+        packages=$(cockpit-bridge --packages)
+        for p in machined:machined nftables:nftables podman:podman storage:storaged system:systemd; do
+            grep -qE "^${p%:*} .* /usr/share/cockpit/${p#*:}\$" <<< "$packages" || fail "Cockpit does not find its ${p%:*} page: $packages"
+        done
+        [[ -L /usr/lib/systemd/system/sockets.target.wants/cockpit.socket ]] || fail "cockpit.socket is not enabled"
+        grep -q "file=/usr/share/cockpit-sysext/disallowed-users onerr=fail" /usr/lib/pam.d/cockpit && grep -qx root /usr/share/cockpit-sysext/disallowed-users ||
+            fail "its PAM service does not refuse root"
+        echo "ok   cockpit sysext: signed, merges on any Fedora 45 kernel, its programs find their libraries, Cockpit finds every page"
+    '
+
+# Install the built image, trusting CERT, to a disk & boot it in a VM. Put RAW, the cockpit sysext, in /var/lib/extensions
+# & check over SSH that it merges at runtime & Cockpit answers; then that it merges at boot, Cockpit listens from the
+# start & logs a user in but not root, & that the novatron firewall still keeps port 9090 shut, with cockpit-nftables'
+# table beside it too, until a machine's rule opens it.
+test-cockpit raw cert:
+    #!/usr/bin/env bash
+    # shellcheck disable=SC2016
+    set -euo pipefail
+
+    read -r -d '' lib << 'EOF' || true
+    fail=0
+    check() {
+        local what=$1
+        shift
+        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
+            echo "FAIL $what"
+            sed 's/^/       /' /tmp/out
+            fail=1
+        fi
+    }
+    settled() {
+        systemctl is-system-running --wait
+        local failed
+        failed=$(systemctl --failed --no-legend --plain)
+        echo "$failed"
+        [[ -z $failed ]]
+    }
+    login() {
+        curl -sk -o /dev/null -w '%{http_code}' -u "$1:$2" https://localhost:9090/cockpit/login
+    }
+    # for the checks' own shells
+    export -f login
+    EOF
+
+    read -r -d '' runtime << 'EOF' || true
+    check "no failed units before" settled
+    check "it merges at runtime" bash -c 'systemd-sysext refresh && test -e /usr/lib/extension-release.d/extension-release.cockpit'
+    check "cockpit.socket starts & Cockpit answers" bash -c 'systemctl start cockpit.socket && curl -sfk https://localhost:9090/ | grep -qi cockpit'
+    EOF
+
+    read -r -d '' at_boot << 'EOF' || true
+    check "no failed units" settled
+    check "the sysext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-sysext-sysroot.service | grep -q cockpit && test -e /usr/lib/extension-release.d/extension-release.cockpit'
+    check "cockpit.socket is active from the start" systemctl is-active cockpit.socket
+    check "Cockpit answers on 9090 with its login page" bash -c '[ "$(curl -sk -o /tmp/page -w "%{http_code}" https://localhost:9090/)" = 200 ] && grep -qi cockpit /tmp/page'
+    check "the machined & nftables pages are there" test -s /usr/share/cockpit/machined/manifest.json -a -s /usr/share/cockpit/nftables/manifest.json
+    useradd -m -G wheel tester
+    echo 'tester:Cockpit-test-1' | chpasswd
+    echo 'root:Cockpit-test-1' | chpasswd
+    check "Cockpit logs a user in, through PAM" bash -c 'code=$(login tester Cockpit-test-1); echo "$code"; [ "$code" = 200 ] || { journalctl -b --no-pager -o cat -t cockpit-session -t cockpit-ws -u "cockpit*" | tail -n 20; ausearch -m avc -ts recent 2> /dev/null | tail -n 20; journalctl -b --no-pager -o cat -k -g avc | tail -n 10; false; }'
+    check "& not with a wrong password" bash -c '[ "$(login tester wrong)" != 200 ]'
+    check "& refuses root" bash -c 'code=$(login root Cockpit-test-1); echo "$code"; [ "$code" != 200 ]'
+    check "Cockpit runs confined, & the session in its user's context" bash -c 'ps -eZ | tee /dev/stderr | grep -E "cockpit_ws_t.* cockpit-ws$" > /dev/null && ! ps -eZ | grep -E "cockpit-(ws|session)$" | grep -q unconfined_service_t'
+    check "the novatron firewall drops what it does not let in, & 9090 is not let in" bash -c 'nft list chain inet novatron input | grep -q "policy drop;" && ! nft list table inet novatron | grep -q 9090'
+    mkdir -p /etc/nftables
+    printf '%s\n' 'table inet cockpit_nftables' 'delete table inet cockpit_nftables' \
+        'table inet cockpit_nftables {' '    chain input {' '        type filter hook input priority filter; policy accept;' \
+        '        tcp dport 9090 accept' '    }' '}' \
+        > /etc/nftables/cockpit-nftables.nft
+    check "cockpit-nftables loads its table beside novatron's" bash -c 'systemctl start cockpit-nftables || { journalctl -b --no-pager -o cat -u cockpit-nftables | tail -n 20; journalctl -b --no-pager -o cat -k -g avc | tail -n 10; false; }; nft list table inet cockpit_nftables && nft list chain inet novatron input | grep -q "policy drop;"'
+    check "& a reload of the novatron firewall leaves it" bash -c 'systemctl reload novatron-firewall && nft list table inet cockpit_nftables > /dev/null && systemctl reload cockpit-nftables && nft list chain inet novatron input | grep -q "policy drop;"'
+    EOF
+
+    image=$TEST_IMAGE port=${PORT:-2222} web=${WEB_PORT:-9092}
+    work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" boot.XXXXXX)
+    tested=${TEST_IMAGE%:*}-cockpit-test:${TEST_IMAGE##*:}
+    vm=
+    cleanup() {
+        [[ -z $vm ]] || kill "$vm" 2> /dev/null || true
+        sudo env -u XDG_RUNTIME_DIR podman rmi -f "$tested" > /dev/null 2>&1 || true
+        sudo rm -rf "${work:?}"
+    }
+    trap cleanup EXIT
+
+    # the image, trusting CERT, in the initramfs too, as a machine's image adds its own
+    mkdir "$work/derived" && cp "{{ cert }}" "$work/derived/test.crt"
+    printf '%s\n' "FROM $image" "COPY test.crt /usr/lib/verity.d/test.crt" "RUN <<'X'" "set -euo pipefail" \
+        'kver=$(ls /usr/lib/modules)' 'dracut --force --no-hostonly --kver "$kver" "/usr/lib/modules/$kver/initramfs.img"' X > "$work/derived/Containerfile"
+    sudo env -u XDG_RUNTIME_DIR podman build -q --cap-add=all --device /dev/fuse --security-opt label=disable -t "$tested" "$work/derived" > /dev/null
+    ssh-keygen -q -t ed25519 -N '' -f "$work/key"
+    truncate -s 10G "$work/disk.raw"
+    sudo env -u XDG_RUNTIME_DIR podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
+        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "$tested" \
+        bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check \
+        --root-ssh-authorized-keys /work/key.pub --karg console=ttyS0,115200n8 --via-loopback /work/disk.raw
+    [[ -O $work/disk.raw ]] || { echo "boot: bootc replaced $work/disk.raw" >&2; exit 1; }
+
+    code=/usr/share/edk2/ovmf/OVMF_CODE_4M.qcow2 vars=/usr/share/edk2/ovmf/OVMF_VARS_4M.qcow2 format=qcow2
+    [[ -e $code ]] || code=/usr/share/OVMF/OVMF_CODE_4M.fd vars=/usr/share/OVMF/OVMF_VARS_4M.fd format=raw
+    cp "$vars" "$work/vars"
+    start() {
+        qemu-system-x86_64 -machine q35,accel=kvm -cpu host -smp 2 -m 2048 -display none -serial "file:$work/console" \
+            -drive "if=pflash,format=$format,readonly=on,file=$code" -drive "if=pflash,format=$format,file=$work/vars" \
+            -drive if=virtio,format=raw,file="$work/disk.raw" -device virtio-rng-pci \
+            -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22,hostfwd=tcp:127.0.0.1:$web-:9090" &
+        vm=$!
+    }
+    run() {
+        ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
+            -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
+    }
+    up() {
+        for ((i = 0; i < 90; i++)); do
+            run true 2> /dev/null && return
+            kill -0 "$vm" && sleep 2
+        done
+        tail -n 60 "$work/console"
+        echo "boot: no SSH after three minutes" >&2
+        exit 1
+    }
+    checks() {
+        printf '%s\n' "$lib" "$1" 'exit "$fail"' | run bash -s || {
+            run journalctl -b -p warning --no-pager | tail -n 40
+            exit 1
+        }
+    }
+    # from outside the machine, through its firewall
+    reach() { [[ $(curl -sk -m 5 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$web/" || true) == 200 ]]; }
+    start
+    up
+    run 'mkdir -p /var/lib/extensions && cat > /var/lib/extensions/cockpit.raw' < "{{ raw }}"
+    checks "$runtime"
+    run systemctl poweroff || true
+    wait "$vm"
+    start
+    up
+    checks "$at_boot"
+    if reach; then echo "FAIL Cockpit is reachable from outside before a machine's rule lets it in" >&2; exit 1; fi
+    echo "ok   from outside, the novatron firewall keeps 9090 shut, though cockpit-nftables' table accepts it"
+    run 'mkdir -p /etc/novatron/firewall.d && echo "add rule inet novatron machine tcp dport 9090 accept" > /etc/novatron/firewall.d/cockpit.nft && systemctl reload novatron-firewall'
+    reach || { echo "FAIL a machine's rule in /etc/novatron/firewall.d does not let Cockpit in" >&2; exit 1; }
+    echo "ok   a machine's rule in /etc/novatron/firewall.d lets Cockpit in from outside"
+
 # The shared actions: the copy ACTIONS names, or main, cached
 _actions:
     #!/usr/bin/env bash
@@ -1317,11 +1492,12 @@ _actions:
 lint:
     #!/usr/bin/env bash
     set -euo pipefail
-    trap 'rm -f .test.sh .test-workstation.sh .test-homebrew.sh .checks-*.sh' EXIT
+    trap 'rm -f .test.sh .test-workstation.sh .test-homebrew.sh .test-cockpit.sh .checks-*.sh' EXIT
     cmp cosign.pub fedora/system-files/usr/share/pki/sigstore/novatron.pub || { echo "the image's novatron.pub is not cosign.pub" >&2; exit 1; }
     {{ just_executable() }} --show test | sed '1,/^test:$/d; s/^    //' > .test.sh
     {{ just_executable() }} --show test-workstation | sed '1,/^test-workstation /d; s/^    //' > .test-workstation.sh
     {{ just_executable() }} --show test-homebrew | sed '1,/^test-homebrew /d; s/^    //' > .test-homebrew.sh
+    {{ just_executable() }} --show test-cockpit | sed '1,/^test-cockpit /d; s/^    //' > .test-cockpit.sh
     # The checks run on the machine, so lint each as the script it becomes there.
     bash -c "$(sed '/^image=/,$d' .test.sh)"'
         for v in on_first_boot with_secure_boot with_confext with_signed_extensions at_boot recovered; do
@@ -1335,9 +1511,13 @@ lint:
         for v in runtime at_boot; do
             printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-homebrew-$v.sh"
         done'
+    bash -c "$(sed '/^image=/,$d' .test-cockpit.sh)"'
+        for v in runtime at_boot; do
+            printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-cockpit-$v.sh"
+        done'
     shellcheck="{{ podman }} run --rm --security-opt label=disable -v $PWD:/src:ro -w /src
         docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
-    $shellcheck .test.sh .test-workstation.sh .test-homebrew.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
+    $shellcheck .test.sh .test-workstation.sh .test-homebrew.sh .test-cockpit.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
         fedora/system-files/usr/bin/novatron-provision fedora/system-files/usr/bin/novatron-audit \
         fedora/system-files/usr/libexec/novatron-growroot fedora/system-files/usr/libexec/novatron-uki-addons \
         sysexts/nvidia/usr/libexec/nvidia-cdi-generate sysexts/homebrew/usr/libexec/homebrew-setup sysexts/homebrew/usr/lib/profile.d/homebrew.sh \

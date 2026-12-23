@@ -149,6 +149,38 @@ jobs:
           RAW: ${{ steps.homebrew-sysext.outputs.image }}
           CERT: ${{ steps.homebrew-sysext.outputs.cert }}
         run: just test-homebrew "$RAW" "$CERT"
+      # The cockpit sysext, for the built base: Cockpit with the machined & nftables pages of their newest signed release
+      - id: cockpit
+        run: |
+          just sysext-tree cockpit "$RUNNER_TEMP/cockpit"
+          echo "version=$(< "$RUNNER_TEMP/cockpit/version")" >> "$GITHUB_OUTPUT"
+          certs=(fedora/system-files/usr/lib/verity.d/*.crt)
+          echo "cert=${certs[0]}" >> "$GITHUB_OUTPUT"
+      - id: cockpit-sysext
+        uses: defrostediceman/actions/ext@main
+        with:
+          name: cockpit
+          version: ${{ steps.cockpit.outputs.version }}
+          tree: ${{ runner.temp }}/cockpit/tree
+          file-contexts: ${{ runner.temp }}/cockpit/file_contexts
+          arch: ${{ matrix.arch == 'amd64' && 'x86-64' || 'arm64' }}
+          id: fedora
+          version-id: "45"
+          reload-manager: "true"
+          out: ${{ runner.temp }}/cockpit
+          key: ${{ secrets.EXT_SIGNING_KEY }}
+          cert: ${{ steps.cockpit.outputs.cert }}
+          test: ${{ env.CAN_SIGN_EXTENSIONS != 'true' }}
+      - env:
+          RAW: ${{ steps.cockpit-sysext.outputs.image }}
+          CERT: ${{ steps.cockpit-sysext.outputs.cert }}
+        run: just cockpit-sysext-test "$RAW" "$CERT"
+      # merged at boot on the base, Cockpit answers & logs in, & the firewall keeps 9090 shut until a machine opens it
+      - if: matrix.arch == 'amd64'
+        env:
+          RAW: ${{ steps.cockpit-sysext.outputs.image }}
+          CERT: ${{ steps.cockpit-sysext.outputs.cert }}
+        run: just test-cockpit "$RAW" "$CERT"
       # the workstation boots, & the nvidia sysext of the base's kernel & the workstation sysext merge on it
       - if: matrix.arch == 'amd64'
         env:
@@ -213,6 +245,10 @@ jobs:
         env:
           RAW: ${{ steps.homebrew-sysext.outputs.image }}
         run: just sysext-push "$RAW" "$GITHUB_SHA"
+      - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_EXTENSIONS == 'true'
+        env:
+          RAW: ${{ steps.cockpit-sysext.outputs.image }}
+        run: just sysext-push "$RAW" "$GITHUB_SHA"
   publish:
     needs: [lint, build]
     if: github.ref == 'refs/heads/main'
@@ -242,5 +278,6 @@ jobs:
           # & the sysexts of packages, so a machine never updates to an image whose sysexts are missing
           just sysext-publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just sysext-publish homebrew "$GITHUB_SHA" "$RUNNER_TEMP/key"
+          just sysext-publish cockpit "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just publish fedora "$GITHUB_SHA" "$RUNNER_TEMP/key"
