@@ -65,6 +65,14 @@ dnf -y install --setopt=install_weak_deps=False \
     systemd-container systemd-networkd systemd-resolved tzdata util-linux vim-minimal
 dnf clean all
 
+# An update or sysext from novatron's registry must carry novatron's signature; other images are as Fedora has them.
+# In /usr, so a machine has it from its first boot & every update, & no /etc file of a machine's can keep an old one.
+p=/usr/share/containers/policy.json
+jq '.transports.docker["ghcr.io/defrostediceman/novatron"] = [{type: "sigstoreSigned",
+    keyPath: "/usr/share/pki/sigstore/novatron.pub", signedIdentity: {type: "matchRepository"}}]' "$p" > /tmp/policy.json
+install -m0644 /tmp/policy.json "$p"
+[ ! -e /etc/containers/policy.json ] || { echo "/etc/containers/policy.json would hide $p" >&2; exit 1; }
+
 kver=$(ls /usr/lib/modules)
 dracut --force --no-hostonly --kver "$kver" "/usr/lib/modules/$kver/initramfs.img"
 

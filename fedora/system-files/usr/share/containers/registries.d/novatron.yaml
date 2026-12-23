@@ -1,0 +1,3 @@
+docker:
+  ghcr.io/defrostediceman/novatron:
+    use-sigstore-attachments: true
