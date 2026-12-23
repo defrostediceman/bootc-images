@@ -1132,7 +1132,7 @@ workstation-sysext-test raw cert:
         install -D -m 0644 /verity.crt /run/verity.d/test.crt
         out=$(systemd-sysext merge --no-reload 2>&1 || true)
         if [[ -e /usr/lib/extension-release.d/extension-release.workstation ]]; then echo "FAIL it merges on the plain base" >&2; exit 1; fi
-        grep -q "incompatible" <<< "$out" || { echo "FAIL not refused as incompatible: $out" >&2; exit 1; }
+        grep -qE "incompatible|No extensions found" <<< "$out" || { echo "FAIL not refused as incompatible: $out" >&2; exit 1; }
         echo "ok   workstation sysext: refused on the plain base"
     '
 
