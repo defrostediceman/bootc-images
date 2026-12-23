@@ -57,6 +57,10 @@ The minimal Fedora bootc system, changed in these ways:
   hours. Give it your own schedule first.
 - `fstrim.timer` trims weekly what `/proc/self/mountinfo` lists, so the root partition beneath composefs (through its `/etc` or `/var` mount)
   & the boot partition. Stock `fstrim.service` reads only `/etc/fstab` once there is one, which would miss them.
+- Updates & sysexts from `ghcr.io/defrostediceman/novatron` must carry novatron's sigstore signature
+  (`/usr/share/pki/sigstore/novatron.pub`, the same key as `cosign.pub`): `/usr/share/containers/policy.json` says so,
+  & bootc, podman & stowah all refuse an unsigned one. Other images are as Fedora has them. A machine's own
+  `/etc/containers/policy.json` replaces that file whole, so one must keep the novatron rule.
 - **`run0 novatron-audit`** reports a machine's security & drift, a line per check (`ok`, `WARN` or `FAIL`), & exits 1
   on any `FAIL`; `--json` prints them as a JSON array. It checks Secure Boot, systemd-boot & a UKI, shim, kernel
   lockdown, a TPM 2.0, the kargs.d arguments on the command line, the hardening sysctls (or the later sysctl.d file
@@ -145,6 +149,11 @@ Files. They come from Flatpak or sysexts.
   audio (SOF, AVS, Cirrus amplifiers & ALSA's UCM profiles), camera (IVSC) & NPU, Realtek, the rest of `linux-firmware`,
   the Wi-Fi regulatory database & CPU microcode (early, in the initramfs). NVIDIA's GSP firmware
   comes with the [nvidia](#nvidia) sysext. AMD, Qualcomm, MediaTek, Broadcom & Atheros firmware is left out.
+- Intel's VA-API driver (`libva-intel-media-driver`, x86-64): video decode & encode on Intel graphics for host apps;
+  Flatpaks bring their own from their runtime.
+- Cameras through libcamera & its PipeWire plugin, for the MIPI cameras of recent laptops (Intel IPU6): libcamera's
+  software ISP makes the picture, & WirePlumber hides the raw `ipu6` nodes. Apps reach it through PipeWire & the camera
+  portal (Snapshot, browsers, Flatpaks).
 
 ```dockerfile
 FROM ghcr.io/defrostediceman/novatron/fedora/workstation:45
