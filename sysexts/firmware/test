@@ -1,0 +1,4 @@
+ls /usr/lib/firmware/i915/ | grep -q .
+ls /usr/lib/firmware/ | grep -q '^iwlwifi-'
+ls /usr/lib/firmware/rtw88/ /usr/lib/firmware/rtl_nic/ | grep -q .
+ls /usr/lib/firmware/amdgpu/ | grep -q .

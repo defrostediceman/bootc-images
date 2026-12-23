@@ -1,0 +1,9 @@
+# a router's & a Wi-Fi access point's or client's tools
+dnsmasq
+hostapd
+iproute-tc
+iw
+tcpdump
+wireguard-tools
+wireless-regdb
+wpa_supplicant
