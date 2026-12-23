@@ -75,7 +75,7 @@ systemctl disable "${networkd[@]}"
 systemctl mask "${networkd[@]}"
 systemctl enable NetworkManager.service NetworkManager-wait-online.service gdm.service bluetooth.service nm-etc-connections.service \
     pcscd.socket thermald.service fwupd-refresh.timer novatron-flatpak-preinstall.service novatron-authselect.service novatron-dconf.service \
-    systemd-oomd.service
+    systemd-oomd.service novatron-flatpark.path
 systemctl set-default graphical.target
 # fingerprint login & run0 where a reader is & a finger enrolled (Settings → Users), & a YubiKey (or other FIDO key)
 # where one is registered with pamu2fcfg in ~/.config/Yubico/u2f_keys; a password still works. Installed machines get
@@ -83,6 +83,27 @@ systemctl set-default graphical.target
 /usr/libexec/novatron-authselect
 authselect current | grep -qx -- '- with-fingerprint'
 authselect current | grep -qx -- '- with-pam-u2f'
+
+# FlatPark trusts only its pinned keys (the first & its 2026-11 successor), & offers none of Flathub's apps:
+# Flathub's build of an app wins
+repo=/usr/share/flatpak/remotes.d/flatpark.flatpakrepo
+GNUPGHOME=$(mktemp -d)
+export GNUPGHOME
+fpr=$(sed -n 's/^GPGKey=//p' "$repo" | base64 -d | gpg --show-keys --with-colons 2> /dev/null |
+    awk -F: '$1 == "pub" { p = 1; next } $1 == "fpr" && p { print $10; p = 0 }' | sort | xargs)
+rm -rf "$GNUPGHOME"
+unset GNUPGHOME
+want="A2A6AE245C8B2FC3A5CCCC5487283E7A6DFC22BC C7907AB1A4C3CF08614A882FCB843F54736642EF"
+[ "$fpr" = "$want" ] || { echo "FlatPark's keys are not the pinned ones: $fpr" >&2; exit 1; }
+filter=/usr/share/flatpak/flatpark.filter
+: > "$filter"
+flatpak remote-ls --system --app --columns=application flathub | sort -u > /tmp/flathub
+flatpak remote-ls --system --app --columns=application flatpark | sort -u > /tmp/flatpark
+[ -s /tmp/flathub ] && [ -s /tmp/flatpark ]
+{ echo "# FlatPark's apps that Flathub also has, as of the image's build"; comm -12 /tmp/flathub /tmp/flatpark | sed 's|.*|deny app/&/*|'; } > /tmp/filter
+install -m 0644 /tmp/filter "$filter"
+echo "FlatPark: $(wc -l < /tmp/flatpark) apps, $(grep -c ^deny "$filter") also on Flathub & filtered out"
+rm /tmp/filter /tmp/flathub /tmp/flatpark
 rm -rf /run/dnf /run/mdadm /run/samba /run/selinux-policy /tmp/* /var/log/* /var/cache/* /var/lib/*
 EOF
 

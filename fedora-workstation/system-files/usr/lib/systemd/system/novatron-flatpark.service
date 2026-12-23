@@ -1,0 +1,19 @@
+[Unit]
+Description=Give FlatPark's filter & keys to sandboxed app stores
+Documentation=man:flatpak-remote-modify(1)
+# A remotes.d remote's filter is in /usr, which Bazaar's sandbox cannot read, & its summary's keys are not stored, so
+# sandboxed stores drop the remote: copy the filter where libflatpak looks next, & sync the metadata as root.
+ConditionPathExists=/var/lib/flatpak/repo/config
+Wants=network-online.target
+After=network-online.target novatron-flatpak-preinstall.service
+StartLimitIntervalSec=1h
+StartLimitBurst=3
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecCondition=/bin/sh -c 'flatpak remotes --system --columns=name | grep -qx flatpark'
+ExecStart=/usr/bin/install -m 0644 /usr/share/flatpak/flatpark.filter /var/lib/flatpak/repo/flatpark.filter
+ExecStart=/usr/bin/flatpak remote-modify --system --update-metadata flatpark
+Restart=on-failure
+RestartSec=5min
