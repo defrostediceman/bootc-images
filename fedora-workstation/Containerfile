@@ -16,7 +16,8 @@ files "/usr/lib/modules/$kver/initramfs.img" > /tmp/initrd-base
 rpm -qa | sort > /tmp/before
 
 case $(uname -m) in
-    x86_64) ucode=microcode_ctl efi=x64 ;;
+    # with Intel's VA-API driver, for video decode & encode on Intel graphics
+    x86_64) ucode="microcode_ctl libva-intel-media-driver" efi=x64 ;;
     *) ucode= efi=aa64 ;;
 esac
 dnf -y install --setopt=install_weak_deps=False \
@@ -95,6 +96,7 @@ for u in systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-
     [ "$(systemctl is-enabled "$u" 2> /dev/null)" = masked ] || { echo "$u is not masked" >&2; exit 1; }
 done
 rpm -q bluez power-profiles-daemon upower > /dev/null
+[ "$(uname -m)" != x86_64 ] || test -e /usr/lib64/dri/iHD_drv_video.so
 systemctl -q is-enabled NetworkManager.service gdm.service bluetooth.service nm-etc-connections.service
 fw=/usr/lib/firmware
 ls $fw/intel/iwlwifi/iwlwifi-gl-c0-fm-c0-*.ucode.xz $fw/intel/iwlwifi/iwlwifi-so-a0-gf-a0-*.ucode.xz $fw/intel/ibt-0291-0291.sfi.xz \

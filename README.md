@@ -145,6 +145,8 @@ Files. They come from Flatpak or sysexts.
   audio (SOF, AVS, Cirrus amplifiers & ALSA's UCM profiles), camera (IVSC) & NPU, Realtek, the rest of `linux-firmware`,
   the Wi-Fi regulatory database & CPU microcode (early, in the initramfs). NVIDIA's GSP firmware
   comes with the [nvidia](#nvidia) sysext. AMD, Qualcomm, MediaTek, Broadcom & Atheros firmware is left out.
+- Intel's VA-API driver (`libva-intel-media-driver`, x86-64): video decode & encode on Intel graphics for host apps;
+  Flatpaks bring their own from their runtime.
 
 ```dockerfile
 FROM ghcr.io/defrostediceman/novatron/fedora/workstation:45
