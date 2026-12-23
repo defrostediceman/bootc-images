@@ -1,4 +1,5 @@
-# a machine's confext gives dnsmasq.conf, hostapd.conf & wpa_supplicant's, & their units run without the sysconfig files
+# a machine's confext gives dnsmasq.conf, hostapd.conf & wpa_supplicant's; the sysconfig files are optional (hostapd's by
+# the sysext's drop-in)
 dnsmasq\.conf
 dnsmasq\.d
 hostapd

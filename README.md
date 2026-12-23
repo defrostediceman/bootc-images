@@ -556,6 +556,8 @@ sysext merges.
 | `firmware` | `linux-firmware`, `intel-gpu-firmware`, `amd-gpu-firmware`, `iwlwifi-mvm-firmware`, `realtek-firmware` | a machine on real hardware: the server image has no firmware |
 
 - Their units are not enabled: a machine enables what it uses in its confext, with its configuration.
+- dnsmasq makes its user & lease folder as it starts, so it runs after a merge at runtime too. hostapd's sysconfig file is
+  optional, so `/etc/hostapd/hostapd.conf` from a confext is enough.
 - Firmware in a sysext reaches the kernel once it merges, which is in the initramfs on a sealed image, so a driver that
   loads before then finds none.
 

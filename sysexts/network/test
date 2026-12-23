@@ -7,3 +7,4 @@ tc -V
 iw --version
 tcpdump --version
 test -s /usr/lib/firmware/regulatory.db -a -s /usr/lib/sysusers.d/dnsmasq.conf
+test -s /usr/lib/systemd/system/hostapd.service.d/10-sysext.conf -a -s /usr/lib/systemd/system/dnsmasq.service.d/10-sysext.conf
