@@ -1381,7 +1381,7 @@ test-cockpit raw cert:
     useradd -m -G wheel tester
     echo 'tester:Cockpit-test-1' | chpasswd
     echo 'root:Cockpit-test-1' | chpasswd
-    check "Cockpit logs a user in, through PAM" bash -c '[ "$(login tester Cockpit-test-1)" = 200 ]'
+    check "Cockpit logs a user in, through PAM" bash -c 'code=$(login tester Cockpit-test-1); echo "$code"; [ "$code" = 200 ] || { journalctl -b --no-pager -o cat -t cockpit-session -t cockpit-ws -u "cockpit*" | tail -n 20; ausearch -m avc -ts recent 2> /dev/null | tail -n 20; journalctl -b --no-pager -o cat -k -g avc | tail -n 10; false; }'
     check "& not with a wrong password" bash -c '[ "$(login tester wrong)" != 200 ]'
     check "& refuses root" bash -c 'code=$(login root Cockpit-test-1); echo "$code"; [ "$code" != 200 ]'
     check "the novatron firewall drops what it does not let in, & 9090 is not let in" bash -c 'nft list chain inet novatron input | grep -q "policy drop;" && ! nft list table inet novatron | grep -q 9090'
@@ -1389,7 +1389,7 @@ test-cockpit raw cert:
     printf '%s\n' 'table inet cockpit_nftables' 'delete table inet cockpit_nftables' \
         'table inet cockpit_nftables { chain input { type filter hook input priority filter; policy accept; tcp dport 9090 accept; } }' \
         > /etc/nftables/cockpit-nftables.nft
-    check "cockpit-nftables loads its table beside novatron's" bash -c 'systemctl start cockpit-nftables && nft list table inet cockpit_nftables && nft list chain inet novatron input | grep -q "policy drop;"'
+    check "cockpit-nftables loads its table beside novatron's" bash -c 'systemctl start cockpit-nftables || { journalctl -b --no-pager -o cat -u cockpit-nftables | tail -n 20; journalctl -b --no-pager -o cat -k -g avc | tail -n 10; false; }; nft list table inet cockpit_nftables && nft list chain inet novatron input | grep -q "policy drop;"'
     check "& a reload of the novatron firewall leaves it" bash -c 'systemctl reload novatron-firewall && nft list table inet cockpit_nftables > /dev/null && systemctl reload cockpit-nftables && nft list chain inet novatron input | grep -q "policy drop;"'
     EOF
 
