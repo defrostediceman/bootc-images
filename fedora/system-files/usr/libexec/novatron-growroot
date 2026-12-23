@@ -28,6 +28,7 @@ echo ', +' | sfdisk --no-reread --no-tell-kernel --quiet -N "$n" "$disk"
 partx --update --nr "$n" "$disk"
 
 # /sysroot may be mounted read-only: grow it through a writable copy of the mount, in a namespace of its own
+# shellcheck disable=SC2016
 case $fstype in
     ext4) unshare --mount --propagation private bash -c 'mount -o remount,rw /sysroot && resize2fs "$1"' _ "$part" ;;
     xfs) unshare --mount --propagation private bash -c 'mount -o remount,rw /sysroot && xfs_growfs /sysroot' ;;
