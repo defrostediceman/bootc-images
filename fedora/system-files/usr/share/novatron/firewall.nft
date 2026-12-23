@@ -1,0 +1,25 @@
+# Inbound: replies, loopback, ICMP & IGMP, DHCP, SSH & anything from a container's or VM's link to its host (DNS, DHCP).
+# An image adds rules in /usr/share/novatron/firewall.d, a machine in /etc/novatron/firewall.d (its confext), such as:
+#   add rule inet novatron machine tcp dport 8123 accept
+# A confext merged after boot reloads it: stowah's item for it sets check = "systemctl reload novatron-firewall".
+# Forwarded & outbound traffic are left alone, for containers, VMs & routers.
+table inet novatron
+delete table inet novatron
+table inet novatron {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        ct state established,related accept
+        ct state invalid drop
+        iif lo accept
+        iifname { "podman*", "virbr*", "ve-*", "vz-*", "vt-*" } accept
+        meta l4proto { icmp, ipv6-icmp, igmp } accept
+        udp sport 67 udp dport 68 accept
+        udp sport 547 udp dport 546 accept
+        tcp dport 22 accept
+        jump machine
+    }
+    chain machine {
+    }
+}
+include "/usr/share/novatron/firewall.d/*.nft"
+include "/etc/novatron/firewall.d/*.nft"

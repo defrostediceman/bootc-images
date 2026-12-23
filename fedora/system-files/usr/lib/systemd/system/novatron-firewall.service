@@ -1,0 +1,16 @@
+[Unit]
+Description=Default-deny inbound firewall
+DefaultDependencies=no
+Before=network-pre.target
+Wants=network-pre.target
+After=local-fs.target systemd-confext.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /usr/share/novatron/firewall.nft
+ExecReload=/usr/sbin/nft -f /usr/share/novatron/firewall.nft
+ExecStop=/usr/sbin/nft delete table inet novatron
+
+[Install]
+WantedBy=sysinit.target
