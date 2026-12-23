@@ -72,14 +72,17 @@ for f in modprobe.d/kvm.conf modprobe.d/vhost.conf; do
     [ ! -e "/etc/$f" ] || install -D -m 0644 "/etc/$f" "/tree/usr/lib/$f"
 done
 
-# root is refused from /usr, as cockpit-ws's scriptlet writes it in /etc
+# root is refused from /usr, as cockpit-ws's scriptlet writes it in /etc. Without its module cockpit-session runs
+# unconfined & may not move a session into the user's SELinux context, so the session stays in its own.
 pam=/tree/usr/lib/pam.d/cockpit
 listfile='account    required     pam_listfile.so item=user sense=deny file=/etc/cockpit/disallowed-users onerr=succeed'
 grep -qxF "$listfile" /etc/pam.d/cockpit
+[ "$(grep -c '^session *required *pam_selinux\.so' /etc/pam.d/cockpit)" = 2 ]
 mkdir -p "${pam%/*}"
-sed "s|^${listfile//./\\.}\$|account    required     pam_listfile.so item=user sense=deny file=/usr/share/cockpit-sysext/disallowed-users onerr=fail\n&|" \
-    /etc/pam.d/cockpit > "$pam"
+sed -e "s|^${listfile//./\\.}\$|account    required     pam_listfile.so item=user sense=deny file=/usr/share/cockpit-sysext/disallowed-users onerr=fail\n&|" \
+    -e '/^session *required *pam_selinux\.so/d' -e '/pam_selinux\.so .* should /d' /etc/pam.d/cockpit > "$pam"
 grep -q 'file=/usr/share/cockpit-sysext/disallowed-users onerr=fail' "$pam"
+if grep pam_selinux "$pam"; then echo "pam_selinux is still in $pam" >&2; exit 1; fi
 
 rpm -q --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n' $(< /tmp/added) | sort > /packages
 test -x /tree/usr/libexec/cockpit-ws -a -e /tree/usr/share/cockpit/machined/manifest.json -a -e /tree/usr/share/cockpit/nftables/manifest.json
