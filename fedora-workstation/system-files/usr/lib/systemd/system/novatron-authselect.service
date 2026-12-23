@@ -1,6 +1,7 @@
 [Unit]
 Description=Enable the authselect features this workstation should have
-After=local-fs.target systemd-confext.service
+After=local-fs.target systemd-confext.service authselect-apply-changes.service
+ConditionPathIsReadWrite=/etc
 Before=systemd-user-sessions.service gdm.service
 
 [Service]
