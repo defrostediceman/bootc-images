@@ -133,7 +133,7 @@ check_sysctl() {
 check_firewall() {
     local files rules
     if ! systemctl is-active -q novatron-firewall 2> /dev/null; then fail firewall "novatron-firewall.service is not active"; return; fi
-    if ! nft list chain inet novatron input 2> /dev/null | grep -q 'policy drop'; then
+    if [[ $(nft list chain inet novatron input 2> /dev/null) != *"policy drop"* ]]; then
         fail firewall "table inet novatron is not loaded with policy drop"
         return
     fi
@@ -241,11 +241,11 @@ check_extensions() {
 # composefs keeps the image's /etc under the writable one bootc binds over it: a bind of / alone, in a private mount
 # namespace, shows it. Changes made while a confext is merged go to /var/lib/extensions.mutable/etc instead.
 check_etc_drift() {
-    local src state out changes=() mutable
+    local src state mutable=/var/lib/extensions.mutable/etc out changes=()
     src=$(findmnt -n -o SOURCE /)
     if [[ $src != composefs:* ]]; then
         if command -v ostree > /dev/null && [[ -e /run/ostree-booted ]]; then
-            mapfile -t changes < <(ostree admin config-diff 2> /dev/null | awk '{print $1 ":/etc/" $2}')
+            mapfile -t changes < <(ostree admin config-diff 2> /dev/null | awk '{print ($1 == "A" ? "+" : $1 == "D" ? "-" : "~") "/etc/" $2}')
         else
             warn etc-drift "not checkable: / is not composefs, nor ostree"
             return
@@ -253,20 +253,28 @@ check_etc_drift() {
     else
         state=/sysroot/state/deploy/${src#composefs:}/etc
         [[ -d $state ]] || { warn etc-drift "not checkable: no $state"; return; }
+        [[ -d $mutable ]] || mutable=
         # shellcheck disable=SC2016
         out=$(unshare -m --propagation private bash -c '
-            p=$(mktemp -d -p /run) && mount --bind / "$p" && diff -rq --no-dereference "$p/etc" "$1" 2>&1
-            umount "$p"; rmdir "$p"' - "$state")
-        mapfile -t changes < <(awk -v img="^/run/tmp[.][^/]+/etc" -v state="$state" '
-            /^Only in / { sub(/^Only in /, ""); dir = $0; sub(/: .*/, "", dir); name = $0; sub(/^[^:]*: /, "", name)
-                kind = (dir ~ img) ? "-" : "+"; sub(img, "/etc", dir); sub(state, "/etc", dir)
-                print kind dir "/" name; next }
-            { n = split($0, w, " "); for (i = 1; i <= n; i++) if (w[i] ~ img) { sub(img, "/etc", w[i]); print "~" w[i]; break } }
-        ' <<< "$out" | grep -vE '^.(/etc/machine-id|/etc/\.updated|/etc/\.pwd\.lock|/etc/ssh/ssh_host_.*|/etc/(passwd|shadow|group|gshadow|subuid|subgid)-)$')
+            p=$(mktemp -d -p /run) && mount --bind / "$p" || exit 1
+            diff -rq --no-dereference "$p/etc" "$1" 2>&1
+            [[ -z $2 ]] || { echo "@mutable"; diff -rq --no-dereference "$p/etc" "$2" 2>&1; }
+            umount "$p"; rmdir "$p"' - "$state" "$mutable")
+        # +added, -removed, ~changed; the mutable layer holds only what was written, so nothing is removed there
+        mapfile -t changes < <(awk -v img="^/run/tmp[.][^/]+/etc" -v state="$state" -v mutable="$mutable" '
+            $0 == "@mutable" { in_mutable = 1; next }
+            /^Only in / { line = substr($0, 9); dir = line; sub(/: .*/, "", dir); name = line; sub(/^[^:]*: /, "", name)
+                if (dir ~ img) { if (in_mutable) next; kind = "-"; sub(img, "/etc", dir) }
+                else { kind = "+"; sub("^" (in_mutable ? mutable : state), "/etc", dir) }
+                path = dir "/" name
+            }
+            !/^Only in / { path = ""; n = split($0, w, " "); for (i = 1; i <= n; i++) if (w[i] ~ img) { path = w[i]; sub(img, "/etc", path); break }
+                kind = "~"; if (path == "") next }
+            !(path in seen) { seen[path] = 1; print kind path }
+        ' <<< "$out" | grep -vE '^.(/etc/machine-id|/etc/\.updated|/etc/\.pwd\.lock|/etc/\.systemd-confext|/etc/ssh/ssh_host_.*|/etc/(passwd|shadow|group|gshadow|subuid|subgid)-)$')
     fi
-    mutable=$(find /var/lib/extensions.mutable/etc -mindepth 1 \( -type f -o -type l \) 2> /dev/null | wc -l)
-    if (( ${#changes[@]} == 0 && mutable == 0 )); then ok etc-drift "/etc is the image's"; return; fi
-    warn etc-drift "${#changes[@]} change(s) from the image's /etc (+ added, - removed, ~ changed)${changes[*]:+: $(some "${changes[@]}")}$( ((mutable)) && echo "; $mutable file(s) written while a confext was merged")"
+    if (( ${#changes[@]} )); then warn etc-drift "${#changes[@]} change(s) from the image's /etc: $(some "${changes[@]}")"
+    else ok etc-drift "/etc is the image's"; fi
 }
 
 check_units() {
@@ -300,7 +308,8 @@ check_smart() {
         else none+=("$d"); fi
     done
     if (( ${#bad[@]} )); then fail smart "failing: ${bad[*]}"
-    else ok smart "healthy: ${good[*]:-none}${none[*]:+; no SMART: ${none[*]}}"; fi
+    elif (( ${#good[@]} )); then ok smart "healthy: ${good[*]}${none[*]:+; no SMART: ${none[*]}}"
+    else ok smart "no disk reports SMART${none[*]:+ (${none[*]})}"; fi
 }
 
 check_users() {
