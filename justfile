@@ -1217,6 +1217,7 @@ test-homebrew raw cert:
     check "every user finds it, after the system's tools" bash -c 'runuser -l tester -c "command -v hello && hello" | tee /dev/stderr | grep -qx "Hello, world!" && runuser -l tester -c "echo \$PATH" | grep -q ":/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin$"'
     check "& root, from a login shell, as run0 --via-shell gives it" bash -c 'bash -lc "hello" | grep -qx "Hello, world!"'
     check "it was poured from a bottle" bash -c 'cd / && runuser -u linuxbrew -- /home/linuxbrew/.linuxbrew/bin/brew info --json=v2 hello | grep -q "\"poured_from_bottle\": *true"'
+    check "a user looks things up from linuxbrew's index, with no lock of the prefix" bash -c 'out=$(runuser -l tester -c "cd ~ && brew search hello && brew list && brew desc hello && brew outdated" 2>&1); echo "$out" >&2; ! grep -q "Permission denied" <<< "$out" && grep -qx hello <<< "$out"'
     check "no failed units after" settled
     EOF
 
