@@ -1,0 +1,14 @@
+[Unit]
+Description=Compile the dconf databases from their keyfiles
+After=local-fs.target systemd-confext.service authselect-apply-changes.service novatron-authselect.service
+Before=systemd-user-sessions.service gdm.service
+ConditionPathIsReadWrite=/etc
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/novatron-dconf
+ExecReload=/usr/libexec/novatron-dconf
+
+[Install]
+WantedBy=multi-user.target

@@ -106,6 +106,9 @@ Files. They come from Flatpak or sysexts.
 - `novatron-authselect.service` enables the authselect features of `/usr/lib/novatron/authselect-features` (or a
   machine's own `/etc/novatron/authselect-features`) at boot where they are missing: bootc keeps a machine's own PAM
   files over a new image's, so a feature the image adds would otherwise never reach a machine already installed.
+- `novatron-dconf.service` compiles every dconf database from its keyfiles at boot, after the confext & authselect,
+  & on `systemctl reload novatron-dconf` (a confext's stowah `check`): authselect's own `dconf update` leaves copies in
+  the writable layer over `/etc` that would hide a later confext's settings.
 - YubiKeys & other FIDO keys: `pam-u2f` with authselect's `with-pam-u2f`, so a key registered with
   `pamu2fcfg > ~/.config/Yubico/u2f_keys` logs in & unlocks `run0` too; `pcscd` (socket-activated), OpenSC & `ykman`
   for smart-card use. `bash-completion` for the shell.

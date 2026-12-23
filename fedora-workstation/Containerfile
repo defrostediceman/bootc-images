@@ -73,7 +73,7 @@ networkd=(systemd-networkd.service systemd-networkd.socket systemd-networkd-wait
 systemctl disable "${networkd[@]}"
 systemctl mask "${networkd[@]}"
 systemctl enable NetworkManager.service NetworkManager-wait-online.service gdm.service bluetooth.service nm-etc-connections.service \
-    pcscd.socket thermald.service fwupd-refresh.timer novatron-flatpak-preinstall.service novatron-authselect.service
+    pcscd.socket thermald.service fwupd-refresh.timer novatron-flatpak-preinstall.service novatron-authselect.service novatron-dconf.service
 systemctl set-default graphical.target
 # fingerprint login & run0 where a reader is & a finger enrolled (Settings → Users), & a YubiKey (or other FIDO key)
 # where one is registered with pamu2fcfg in ~/.config/Yubico/u2f_keys; a password still works. Installed machines get
