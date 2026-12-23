@@ -1,0 +1,20 @@
+[Unit]
+Description=Install the Flatpaks named in preinstall.d
+Documentation=man:flatpak-preinstall(1)
+Wants=network-online.target
+After=network-online.target
+ConditionDirectoryNotEmpty=|/etc/flatpak/preinstall.d
+ConditionDirectoryNotEmpty=|/usr/share/flatpak/preinstall.d
+# offline at boot, such as a laptop before its Wi-Fi, retries for two hours; a bad ref gives up then
+StartLimitIntervalSec=1d
+StartLimitBurst=8
+
+[Service]
+# not oneshot: the boot does not wait for gigabytes of downloads
+Type=exec
+ExecStart=/usr/bin/flatpak preinstall --system -y --noninteractive
+Restart=on-failure
+RestartSec=15min
+
+[Install]
+WantedBy=multi-user.target

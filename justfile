@@ -385,6 +385,7 @@ test:
     check "the kernel is hardened" bash -c '[ "$(sysctl -n kernel.kptr_restrict kernel.dmesg_restrict kernel.sysrq fs.protected_regular | tr "\n" " ")" = "2 1 0 2 " ]'
     check "rare protocols & filesystems do not load" bash -c 'modprobe -c | grep -qx "install sctp /bin/false" && modprobe -c | grep -qx "install hfsplus /bin/false" && ! modprobe hfsplus 2> /dev/null'
     check "no core dumps are kept" bash -c 'systemd-analyze cat-config systemd/coredump.conf | grep -qx "Storage=none"'
+    check "fstrim trims the root partition beneath composefs" bash -c 'systemctl -q is-enabled fstrim.timer && systemctl start fstrim.service && dev=$(findmnt -no SOURCE /var | sed "s/\[.*//") && if [ "$(lsblk -dno DISC-GRAN "$dev" | tr -d " ")" = 0B ]; then echo "$dev cannot discard"; else fstrim --listed-in /proc/self/mountinfo --dry-run --verbose | tee /dev/stderr | grep -q " trimmed on $dev$"; fi'
     check "one port online is enough" bash -c 'systemctl show -P ExecStart systemd-networkd-wait-online | grep -q -- --any && systemctl start systemd-networkd-wait-online'
     check "the merge in the initramfs needs the labelled folder" bash -c 'grep -q ConditionPathIsDirectory /usr/lib/systemd/system/systemd-confext-sysroot.service.d/10-bootc.conf && lsinitrd "/usr/lib/modules/$(uname -r)/initramfs.img" | grep -q systemd-confext-sysroot.service.d/10-bootc.conf'
 
@@ -768,6 +769,11 @@ test-workstation *exts:
     check "resolved has NetworkManager's DNS" bash -c "resolvectl dns '$dev' | grep -q '[0-9]' && resolvectl query dl.flathub.org"
     check "Flathub is a remote" bash -c 'flatpak remotes --system --columns=name | grep -qx flathub'
     check "& Flatpak reads it" bash -c 'flatpak remote-ls --system flathub --app --columns=application | grep -qx org.mozilla.firefox'
+    check "flatpak-preinstall waits for a preinstall file" bash -c '[ "$(systemctl show -P ConditionResult novatron-flatpak-preinstall)" = no ]'
+    check "& runs flatpak preinstall once there is one" bash -c 'mkdir -p /etc/flatpak/preinstall.d && printf "[Flatpak Preinstall org.example.Absent]\nInstall=false\n" > /etc/flatpak/preinstall.d/t.preinstall && systemctl start novatron-flatpak-preinstall && for _ in {1..60}; do systemctl -q is-active novatron-flatpak-preinstall || break; sleep 1; done; [ "$(systemctl show -P Result novatron-flatpak-preinstall)" = success ] && ! systemctl -q is-active novatron-flatpak-preinstall; rc=$?; rm /etc/flatpak/preinstall.d/t.preinstall; journalctl -b -o cat -u novatron-flatpak-preinstall | tail -n 5; exit $rc'
+    check "& the boot does not wait for it" bash -c '[ "$(systemctl show -P Type novatron-flatpak-preinstall)" = exec ]'
+    check "fwupd finds the boot partition" bash -c 'systemctl -q is-enabled fwupd-refresh.timer && fwupdtool esp-list | tee /dev/stderr | grep -q "/EFI/systemd/"'
+    check "GNOME's defaults are novatron's" bash -c '[ "$(GSETTINGS_BACKEND=memory gsettings get org.gnome.mutter center-new-windows)" = true ]'
     check "only signed sysexts merge" grep -qx 'ImagePolicy=root=signed+absent:usr=signed+absent' /usr/lib/systemd/sysext.conf.d/60-signed.conf
     check "& confexts" grep -qx 'ImagePolicy=root=signed+absent' /usr/lib/systemd/confext.conf.d/60-signed.conf
     check "no extension is trusted that the base does not trust" test ! -e /etc/verity.d -a ! -e /run/verity.d
