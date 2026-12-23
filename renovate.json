@@ -7,6 +7,15 @@
       "matchPackageNames": ["quay.io/fedora/fedora-bootc"],
       "matchUpdateTypes": ["major", "minor"],
       "enabled": false
+    },
+    {
+      "description": "quay keeps an old digest only days: take each new one as it comes, & merge it once the boot tests pass",
+      "matchPackageNames": ["quay.io/fedora/fedora-bootc"],
+      "matchUpdateTypes": ["digest"],
+      "schedule": ["at any time"],
+      "automerge": true,
+      "automergeType": "pr",
+      "prPriority": 10
     }
   ]
 }
