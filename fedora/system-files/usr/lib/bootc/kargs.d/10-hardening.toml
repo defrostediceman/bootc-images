@@ -1,0 +1,3 @@
+# Kernel hardening, sealed into the UKI's command line: memory zeroed when allocated, slab caches kept apart, a random
+# kernel stack offset per syscall, no legacy vsyscall page & a shuffled page allocator
+kargs = ["init_on_alloc=1", "slab_nomerge", "randomize_kstack_offset=on", "vsyscall=none", "page_alloc.shuffle=1"]

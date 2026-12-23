@@ -1,0 +1,10 @@
+[Unit]
+Description=Grow the root partition & its file system to fill the disk
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/novatron-growroot
+
+[Install]
+WantedBy=multi-user.target

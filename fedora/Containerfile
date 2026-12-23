@@ -74,7 +74,7 @@ done
 
 semodule -i /usr/share/selinux/packages/run0.cil
 systemctl enable sshd systemd-networkd systemd-resolved systemd-timesyncd stowah.service stowah.timer \
-    confext-unmerge shim-update registry-login novatron-firewall
+    confext-unmerge shim-update registry-login novatron-firewall novatron-growroot
 rm -rf /boot/efi /run/dnf /run/selinux-policy /var/log/* /var/cache/* /var/lib/*
 EOF
 

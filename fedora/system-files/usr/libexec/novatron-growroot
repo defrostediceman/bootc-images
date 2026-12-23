@@ -1,0 +1,35 @@
+#!/usr/bin/bash
+# Grow the root partition, & its file system, to the end of the disk: a disk image copied onto a bigger disk keeps
+# its first size, & its backup GPT header in the middle. Only the last partition grows, so nothing is ever moved.
+set -euo pipefail
+
+# The UKI has no root=: the initramfs mounts the root by a link, such as /dev/gpt-auto-root
+part=$(realpath -e "$(findmnt -nvo SOURCE /sysroot)") || { echo "no block device under /sysroot: left as it is"; exit 0; }
+fstype=$(findmnt -nvo FSTYPE /sysroot)
+name=${part##*/}
+[[ -b $part && -r /sys/class/block/$name/partition ]] || { echo "$part is not a partition: left as it is"; exit 0; }
+
+n=$(< "/sys/class/block/$name/partition")
+start=$(< "/sys/class/block/$name/start")
+end=$((start + $(< "/sys/class/block/$name/size")))
+disk=/dev/$(lsblk -no PKNAME "$part")
+[[ $(blkid -po value -s PTTYPE "$disk") == gpt ]] || { echo "$disk has no GPT: left as it is"; exit 0; }
+
+for p in /sys/class/block/"${disk##*/}"/*/start; do
+    (( $(< "$p") <= start )) || { echo "the root partition is not the last one: left as it is"; exit 0; }
+done
+
+# Under 1 MiB free past the partition, counting the backup GPT at the end: nothing to do
+(( $(blockdev --getsz "$disk") - end > 2048 + 34 )) || exit 0
+
+echo "growing $part to the end of $disk"
+sfdisk --no-reread --no-tell-kernel --relocate gpt-bak-std "$disk"
+echo ', +' | sfdisk --no-reread --no-tell-kernel --quiet -N "$n" "$disk"
+partx --update --nr "$n" "$disk"
+
+# /sysroot may be mounted read-only: grow it through a writable copy of the mount, in a namespace of its own
+case $fstype in
+    ext4) unshare --mount --propagation private bash -c 'mount -o remount,rw /sysroot && resize2fs "$1"' _ "$part" ;;
+    xfs) unshare --mount --propagation private bash -c 'mount -o remount,rw /sysroot && xfs_growfs /sysroot' ;;
+    *) echo "$fstype on $part: the partition grew, its file system did not" ;;
+esac
