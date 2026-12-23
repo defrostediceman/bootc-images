@@ -2,6 +2,8 @@
 
 Small [bootc](https://bootc-dev.github.io/bootc/) base images to build machines from, and system extensions for them.
 
+How a machine fits together, from boot to updates: [how a novatron machine works](docs/how-a-novatron-machine-works.md).
+
 | Image | Architectures |
 |---|---|
 | `ghcr.io/defrostediceman/novatron/fedora/server:45`, [sealed](#sealed-images) | amd64, arm64 |
