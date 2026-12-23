@@ -783,6 +783,7 @@ test-workstation *exts:
     check "oomd watches the sessions, & failed logins lock" bash -c 'systemctl is-active systemd-oomd && authselect current | grep -q with-faillock'
     check "Flathub is a remote" bash -c 'flatpak remotes --system --columns=name | grep -qx flathub'
     check "& Flatpak reads it" bash -c 'flatpak remote-ls --system flathub --app --columns=application | grep -qx org.mozilla.firefox'
+    check "FlatPark is a remote too, with its signing key" bash -c 'flatpak remotes --system --columns=name,url | grep -qP "^flatpark\thttps://dl.flatpark.org/" && flatpak remote-ls --system flatpark --app --columns=application | grep -q .'
     check "flatpak-preinstall waits for a preinstall file" bash -c '[ "$(systemctl show -P ConditionResult novatron-flatpak-preinstall)" = no ]'
     check "& runs flatpak preinstall once there is one" bash -c 'mkdir -p /etc/flatpak/preinstall.d && printf "[Flatpak Preinstall org.example.Absent]\nInstall=false\n" > /etc/flatpak/preinstall.d/t.preinstall && systemctl start novatron-flatpak-preinstall && for _ in {1..60}; do systemctl -q is-active novatron-flatpak-preinstall || break; sleep 1; done; [ "$(systemctl show -P Result novatron-flatpak-preinstall)" = success ] && ! systemctl -q is-active novatron-flatpak-preinstall; rc=$?; rm /etc/flatpak/preinstall.d/t.preinstall; journalctl -b -o cat -u novatron-flatpak-preinstall | tail -n 5; exit $rc'
     check "& the boot does not wait for it" bash -c '[ "$(systemctl show -P Type novatron-flatpak-preinstall)" = exec ]'

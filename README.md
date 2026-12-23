@@ -130,7 +130,8 @@ Files. They come from Flatpak or sysexts.
   `pamu2fcfg > ~/.config/Yubico/u2f_keys` logs in & unlocks `run0` too; `pcscd` (socket-activated), OpenSC & `ykman`
   for smart-card use. `bash-completion` for the shell.
 - PipeWire & WirePlumber, with PipeWire's PulseAudio server, which GNOME's sound settings use.
-- Flatpak, with Flathub as a system remote, from `/usr/share/flatpak/remotes.d`.
+- Flatpak, with Flathub & FlatPark (vendor releases as extra-data, signed by its own key) as system remotes, from
+  `/usr/share/flatpak/remotes.d`.
 - **Preinstalled Flatpaks:** none by default. A machine's confext names them in `/etc/flatpak/preinstall.d/*.preinstall`
   (or an image built on this one in `/usr/share/flatpak/preinstall.d`), such as `[Flatpak Preinstall org.gnome.Loupe]`
   with `Branch=stable` & `CollectionID=org.flathub.Stable`; see `man flatpak-preinstall`. `novatron-flatpak-preinstall`
