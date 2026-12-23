@@ -165,6 +165,52 @@ podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -
   `stowah.registry` login. It is sealed without PCRs, which differ between the live system & the install; reseal it on
   the machine to bind it to its Secure Boot state.
 
+### A machine file
+
+Instead of the options, `--machine FILE` describes the machine in one TOML file, kept with its confext:
+
+```
+hostname = "teletraan"
+confext = "teletraan.raw"
+var_tree = "var"
+
+[user]
+name = "lewis"
+uid = 1000
+groups = ["wheel"]
+password_hash_file = "lewis.hash"
+ssh_key_files = ["lewis.pub"]
+
+[[file]]
+path = "/etc/credstore/foo"
+source = "foo"
+mode = "0600"
+
+[seal]
+"stowah.registry" = "/run/secret/registry"
+
+[bootc]
+args = ["--wipe"]
+```
+
+```
+podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev \
+    -v /var/lib/containers:/var/lib/containers -v ./machines/teletraan:/machine:ro \
+    ghcr.io/defrostediceman/novatron/fedora/server:45 \
+    novatron-provision install /dev/nvme0n1 --machine /machine/machine.toml
+```
+
+- The keys are the options': `hostname`, `size`, `confext` & `var_tree` (a string or a list), & in `[user]` `name`, `uid`,
+  `groups`, `password_hash_file` or `password_hash`, `ssh_keys` & `ssh_key_files`; each `[[file]]` has a `path`, a
+  `source` & maybe a `mode`; `[seal]` maps credential names to files, for install only; `[bootc]` `args` go to bootc.
+- Relative paths are the machine file's folder's, so mount that folder in the container, read-only, & name the file
+  by its path there.
+- Options on the command line win: `--hostname`, `--size` & `--password-hash-file` replace the file's, `--user` replaces
+  its name, UID & groups, & the rest add to its lists, with the options after `--` after its bootc `args`.
+- Both are checked the same way, once. An unknown key or table, a key twice or anything outside the subset (strings,
+  whole numbers & lists of strings, which may span lines, with `#` comments) is an error, which names the line but
+  never a value, as a password hash may be one. It is parsed in bash, as the image has no TOML parser.
+
 ### Installing a machine with a confext
 
 A machine's confext carries its users, so it has to merge before `systemd-sysusers` & `sshd` start, which means in the

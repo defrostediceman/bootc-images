@@ -8,6 +8,7 @@
 #   podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev \
 #       -v /var/lib/containers:/var/lib/containers -v "$PWD:/work" -w /work IMAGE novatron-provision disk x.raw ...
 # or, on the machine itself (from a live USB), install /dev/DISK, which can also seal secrets with its TPM.
+# The options can come from a machine file instead: --machine FILE, a TOML file (see the README).
 set -euo pipefail
 
 usage() {
@@ -15,6 +16,8 @@ usage() {
 novatron-provision disk OUT.raw [OPTION]... [-- BOOTC-INSTALL-OPTION...]
 novatron-provision install DEVICE [OPTION]... [-- BOOTC-INSTALL-OPTION...]   (on the machine; --wipe goes after --)
 
+  --machine FILE              the machine, as a TOML file (see the README); the options below override its
+                              values, & add to its lists
   --size SIZE                 the disk's size, if OUT.raw is not there (default 16G)
   --hostname NAME
   --user NAME[:UID[:GROUP,...]]
@@ -41,12 +44,201 @@ readable() { [[ -f $1 && -r $1 ]] || fail "cannot read $1 (only what is mounted 
 }
 mode=$1 out=$2
 shift 2
-size=16G hostname="" user="" uid="" groups="" hash="" keys=() files=() confexts=() trees=() seals=() extra=()
+size=16G hostname="" user="" uid="" groups=() hash="" keys=() files=() confexts=() trees=() seals=() extra=()
+
+# what the options & the machine file both fill, so one pass checks them
+set_user() {
+    local g
+    IFS=: read -r user uid g <<< "$1"
+    IFS=, read -r -a groups <<< "$g"
+}
+hash_file() {
+    readable "$1"
+    hash=$(tr -d '\n' < "$1")
+}
+key_file() {
+    readable "$1"
+    mapfile -t -O "${#keys[@]}" keys < <(grep -v '^[[:space:]]*\(#\|$\)' "$1" || true)
+}
+
+# A TOML subset: [table] & [[file]] headers; key = "string", 'string', integer or a one- or many-line array of
+# strings; # comments. Errors name the line, never a value, which may be a secret.
+mfail() { fail "$machine:$1: $2"; }
+machine_tokens() {
+    local src c s q w i=0 n line=1
+    src=$(< "$machine")
+    n=${#src}
+    while ((i < n)); do
+        c=${src:i:1}
+        case $c in
+            ' ' | $'\t' | $'\r') ((i += 1)) ;;
+            '#') while ((i < n)) && [[ ${src:i:1} != $'\n' ]]; do ((i += 1)); done ;;
+            $'\n')
+                tt+=(N) tv+=("") tl+=("$line")
+                ((line += 1, i += 1))
+                ;;
+            '[' | ']' | '=' | ',')
+                tt+=("$c") tv+=("") tl+=("$line")
+                ((i += 1))
+                ;;
+            '"' | "'")
+                s="" q=$c
+                ((i += 1))
+                while :; do
+                    c=${src:i:1}
+                    [[ $c != $'\n' && -n $c ]] || mfail "$line" "a string with no end"
+                    ((i += 1))
+                    if [[ $c == "$q" ]]; then
+                        break
+                    elif [[ $c == "\\" && $q == '"' ]]; then
+                        c=${src:i:1}
+                        [[ $c == '"' || $c == "\\" ]] || mfail "$line" 'only \" & \\ are escapes'
+                        ((i += 1))
+                    fi
+                    s+=$c
+                done
+                tt+=(S) tv+=("$s") tl+=("$line")
+                ;;
+            *)
+                [[ ${src:i} =~ ^[A-Za-z0-9_.+-]+ ]] || mfail "$line" "unexpected character"
+                w=${BASH_REMATCH[0]}
+                tt+=(W) tv+=("$w") tl+=("$line")
+                ((i += ${#w}))
+                ;;
+        esac
+    done
+    tt+=(N) tv+=("") tl+=("$line")
+}
+load_machine() {
+    local tt=() tv=() tl=() p=0 table="" key ln vtype vals=() f dir fpath=() fsrc=() fmode=() nf=0
+    local -A seen=()
+    readable "$machine"
+    dir=$(dirname -- "$machine")
+    machine_tokens
+    at() { [[ ${tt[p]} == "$1" ]] || mfail "${tl[p]}" "$2"; }
+    eol() { at N "one key or table to a line"; }
+    rel() { if [[ $1 == /* ]]; then printf '%s' "$1"; else printf '%s' "$dir/$1"; fi; }
+    str() { [[ $vtype == str ]] || mfail "$ln" "$key must be a string"; }
+    num() { [[ $vtype != arr ]] || mfail "$ln" "$key must be a string or a number"; }
+    list() { [[ $vtype == arr ]] || mfail "$ln" "$key must be a list of strings"; }
+    while ((p < ${#tt[@]})); do
+        case ${tt[p]} in
+            N) ((p += 1)) ;;
+            '[')
+                ((p += 1))
+                if [[ ${tt[p]} == '[' ]]; then
+                    ((p += 1))
+                    [[ ${tv[p]} == file ]] || mfail "${tl[p]}" "[[file]] is the only list of tables"
+                    ((p += 1, nf += 1))
+                    at ']' "[[file]] needs ]]"
+                    ((p += 1))
+                    table=file.$nf
+                else
+                    [[ ${tt[p]} == W && ${tv[p]} =~ ^(user|seal|bootc)$ ]] || mfail "${tl[p]}" "the tables are [user], [seal], [bootc] & [[file]]"
+                    table=${tv[p]}
+                    [[ -z ${seen[$table]:-} ]] || mfail "${tl[p]}" "[$table] twice"
+                    seen[$table]=1
+                    ((p += 1))
+                fi
+                at ']' "a table name needs ]"
+                ((p += 1))
+                eol
+                ;;
+            W | S)
+                key=${tv[p]} ln=${tl[p]}
+                [[ ${tt[p]} == S || $key =~ ^[A-Za-z0-9_-]+$ ]] || mfail "$ln" "bad key $key"
+                [[ -z ${seen[$table.$key]:-} ]] || mfail "$ln" "$key twice"
+                seen[$table.$key]=1
+                ((p += 1))
+                at '=' "$key needs ="
+                ((p += 1))
+                vals=()
+                case ${tt[p]} in
+                    S) vtype=str vals=("${tv[p]}") ;;
+                    W)
+                        [[ ${tv[p]} =~ ^[0-9]+$ ]] || mfail "$ln" "$key is not a string, number or list"
+                        vtype=num vals=("${tv[p]}")
+                        ;;
+                    '[')
+                        vtype=arr
+                        while :; do
+                            ((p += 1))
+                            while [[ ${tt[p]} == N ]] && ((p < ${#tt[@]} - 1)); do ((p += 1)); done
+                            [[ ${tt[p]} == ']' ]] && break
+                            ((p < ${#tt[@]} - 1)) || mfail "$ln" "$key: a list with no ]"
+                            at S "$key: a list holds strings only"
+                            vals+=("${tv[p]}")
+                            ((p += 1))
+                            while [[ ${tt[p]} == N ]] && ((p < ${#tt[@]} - 1)); do ((p += 1)); done
+                            [[ ${tt[p]} == ']' ]] && break
+                            at , "$key: a list needs , between its strings"
+                        done
+                        ;;
+                    *) mfail "$ln" "$key has no value" ;;
+                esac
+                ((p += 1))
+                eol
+                case $table.$key in
+                    .hostname) str && hostname=${vals[0]} ;;
+                    .size) str && size=${vals[0]} ;;
+                    .confext | .var_tree)
+                        [[ $vtype != num ]] || mfail "$ln" "$key must be a string or a list of strings"
+                        for f in "${vals[@]}"; do
+                            if [[ $key == confext ]]; then confexts+=("$(rel "$f")"); else trees+=("$(rel "$f")"); fi
+                        done
+                        ;;
+                    user.name) str && user=${vals[0]} ;;
+                    user.uid) num && uid=${vals[0]} ;;
+                    user.groups) list && groups=("${vals[@]}") ;;
+                    user.password_hash) str && hash=${vals[0]} ;;
+                    user.password_hash_file) str && hash_file "$(rel "${vals[0]}")" ;;
+                    user.ssh_keys) list && keys+=("${vals[@]}") ;;
+                    user.ssh_key_files) list && for f in "${vals[@]}"; do key_file "$(rel "$f")"; done ;;
+                    file.*.path) str && fpath[nf]=${vals[0]} ;;
+                    file.*.source) str && fsrc[nf]=$(rel "${vals[0]}") ;;
+                    file.*.mode) num && fmode[nf]=${vals[0]} ;;
+                    seal.*)
+                        str
+                        [[ $key != *=* ]] || mfail "$ln" "bad credential name $key"
+                        seals+=("$key=$(rel "${vals[0]}")")
+                        ;;
+                    bootc.args) list && extra+=("${vals[@]}") ;;
+                    *) mfail "$ln" "unknown key $key${table:+ in [${table%%.*}]}" ;;
+                esac
+                ;;
+            *) mfail "${tl[p]}" "expected a key or a table" ;;
+        esac
+    done
+    [[ -z ${seen[user.password_hash]:-} || -z ${seen[user.password_hash_file]:-} ]] ||
+        fail "$machine: password_hash or password_hash_file, not both"
+    for ((f = 1; f <= nf; f++)); do
+        [[ -n ${fpath[f]:-} && -n ${fsrc[f]:-} ]] || fail "$machine: [[file]] number $f needs a path & a source"
+        files+=("${fpath[f]}=${fsrc[f]}${fmode[f]:+:${fmode[f]}}")
+    done
+}
+
+# the machine file first, wherever --machine is, so that options override it
+machine=""
+for ((i = 1; i <= $#; i++)); do
+    case ${!i} in
+        --) break ;;
+        -h | --help) ;;
+        --machine)
+            ((i < $#)) || fail "--machine needs a value"
+            [[ -z $machine ]] || fail "one --machine only"
+            ((i += 1))
+            machine=${!i}
+            ;;
+        --*) ((i += 1)) ;;
+    esac
+done
+[[ -z $machine ]] || load_machine
+
 while (($#)); do
     case $1 in
         --)
             shift
-            extra=("$@")
+            extra+=("$@")
             break
             ;;
         -h | --help)
@@ -54,18 +246,13 @@ while (($#)); do
             exit
             ;;
         --*) (($# > 1)) || fail "$1 needs a value" ;;&
+        --machine) ;;
         --size) size=$2 ;;
         --hostname) hostname=$2 ;;
-        --user) IFS=: read -r user uid groups <<< "$2" ;;
-        --password-hash-file)
-            readable "$2"
-            hash=$(tr -d '\n' < "$2")
-            ;;
+        --user) set_user "$2" ;;
+        --password-hash-file) hash_file "$2" ;;
         --ssh-key) keys+=("$2") ;;
-        --ssh-key-file)
-            readable "$2"
-            mapfile -t -O "${#keys[@]}" keys < <(grep -v '^[[:space:]]*\(#\|$\)' "$2" || true)
-            ;;
+        --ssh-key-file) key_file "$2" ;;
         --file) files+=("$2") ;;
         --confext) confexts+=("$2") ;;
         --var-tree) trees+=("$2") ;;
@@ -80,8 +267,11 @@ done
 uid=${uid:-1000}
 if [[ -n $user ]]; then
     [[ $user =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || fail "bad user name $user"
-    [[ $uid =~ ^[0-9]+$ ]] && ((uid >= 1000 && uid < 60000)) || fail "bad UID $uid: a login user's is 1000-59999"
-    for g in ${groups//,/ }; do [[ $g =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || fail "bad group $g"; done
+    if ! [[ $uid =~ ^[0-9]{1,5}$ ]] || ((10#$uid < 1000 || 10#$uid >= 60000)); then
+        fail "bad UID $uid: a login user's is 1000-59999"
+    fi
+    uid=$((10#$uid))
+    for g in "${groups[@]}"; do [[ $g =~ ^[a-z_][a-z0-9_-]{0,30}$ ]] || fail "bad group $g"; done
 else
     [[ -z $hash && ${#keys[@]} == 0 ]] || fail "a password or SSH key needs --user"
 fi
@@ -169,7 +359,7 @@ tmpfiles=""
 if [[ -n $user ]]; then
     {
         echo "u $user $uid \"$user\" /var/home/$user /bin/bash"
-        for g in ${groups//,/ }; do echo "m $user $g"; done
+        for g in "${groups[@]}"; do echo "m $user $g"; done
     } | put sysusers.d/50-novatron-provision.conf 0644
     if [[ -n $hash ]]; then
         install -d -m 0700 "$etc/credstore"

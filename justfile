@@ -137,19 +137,37 @@ test-uki name cert confext="" confext_cert="":
     fi
     ssh-keygen -q -t ed25519 -N '' -f "$work/key"
     truncate -s 16G "$work/disk.raw"
-    # the machine's user, its password & SSH key, its hostname & a file, as novatron-provision gives any machine
+    # the machine's user, its password & SSH key, its hostname & files, as novatron-provision gives any machine: from
+    # a machine file, its paths relative to it, & options that override it (the hostname) or add to it (a file, bootc's)
     openssl passwd -6 -salt novatrontest provision1234 > "$work/hash"
     printf 'provisioned\n' > "$work/file"
     printf '{"auths":{"registry.example":{"auth":"dGVzdDp0ZXN0"}}}' > "$work/registry"
     mkdir -p "$work/tree/lib/provision-test" && printf 'kept\n' > "$work/tree/lib/provision-test/state"
+    cat > "$work/machine.toml" << EOT
+    hostname = "overridden"
+    var_tree = "tree"
+    [user]
+    name = "provtest"
+    uid = 1101
+    groups = ["wheel"]
+    password_hash_file = "hash"
+    ssh_key_files = ["key.pub"]
+    [[file]]
+    path = "/etc/provision-test"
+    source = "file"
+    mode = "0640"
+    [bootc]
+    args = [
+        "--allow-missing-verity", "--skip-fetch-check",
+        "--target-imgref", "$repo:{{ version }}",
+    ]
+    EOT
     ext=()
     [[ -z $confext ]] || ext=(--confext "/work/$confext")
     {{ podman }} run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
         -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "${built%:*}:{{ sealed_tag }}" \
-        novatron-provision disk /work/disk.raw --hostname novatron-test --user provtest:1101:wheel \
-        --password-hash-file /work/hash --ssh-key-file /work/key.pub --file /etc/provision-test=/work/file:0640 \
-        --file /etc/credstore/stowah.registry=/work/registry:0600 --var-tree /work/tree "${ext[@]}" \
-        -- --allow-missing-verity --skip-fetch-check --target-imgref "$repo:{{ version }}" --root-ssh-authorized-keys /work/key.pub
+        novatron-provision disk /work/disk.raw --machine /work/machine.toml --hostname novatron-test \
+        --file /etc/credstore/stowah.registry=/work/registry:0600 "${ext[@]}" -- --root-ssh-authorized-keys /work/key.pub
     [[ -O $work/disk.raw ]] || { echo "boot: bootc replaced $work/disk.raw" >&2; exit 1; }
 
     tools=localhost/novatron-uki-test
@@ -1225,7 +1243,7 @@ lint:
     shellcheck="{{ podman }} run --rm --security-opt label=disable -v $PWD:/src:ro -w /src
         docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
     $shellcheck .test.sh .test-workstation.sh .test-homebrew.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
-        sysexts/nvidia/usr/libexec/nvidia-cdi-generate sysexts/homebrew/usr/libexec/homebrew-setup sysexts/homebrew/usr/lib/profile.d/homebrew.sh \
+        fedora/system-files/usr/bin/novatron-provision         sysexts/nvidia/usr/libexec/nvidia-cdi-generate sysexts/homebrew/usr/libexec/homebrew-setup sysexts/homebrew/usr/lib/profile.d/homebrew.sh \
         fedora/system-files/etc/profile.d/usr-lib-profile.sh
     $shellcheck -e SC2016,SC2154,SC2329 .checks-*.sh
 
