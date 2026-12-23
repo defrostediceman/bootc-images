@@ -3,3 +3,5 @@
 (allow init_t user_home_t (file (read write append ioctl lock)))
 (allow init_t admin_home_t (file (read write append ioctl lock)))
 (allow init_t user_tmp_t (file (read write append ioctl lock)))
+; run0 starts a command in the caller's own context, so bootc must be an entrypoint of unconfined_t or `run0 bootc` is denied
+(allow unconfined_t install_exec_t (file (entrypoint)))

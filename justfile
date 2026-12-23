@@ -384,7 +384,7 @@ test:
         run0 id -u > /root/f && [[ $(< /root/f) == 0 ]]
     }
     check "run0 reads & writes files" run0_files
-    check "run0 runs bootc" bash -c 'runuser -l admin -c "run0 --via-shell bootc status" | grep -q BootcHost'
+    check "run0 runs bootc, with or without a shell" bash -c 'runuser -l admin -c "run0 bootc status" | grep -q BootcHost && runuser -l admin -c "run0 --via-shell bootc status" | grep -q BootcHost'
     key_is_safe() {
         runuser -l admin -c 'mkdir -m 700 .ssh && restorecon .ssh && echo key > .ssh/id && ! run0 true > .ssh/id' && label /var/home/admin/.ssh/id ssh_home_t
     }
