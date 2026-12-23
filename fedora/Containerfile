@@ -11,12 +11,12 @@ EOF
 
 RUN <<'EOF'
 set -euo pipefail
-commit=e363f4fc290777aa6920b80c5298d8a9e6f64de3
+commit=c07bb6c6cade11ec27f54b243e8a2bceda3db81e
 mkdir /tmp/s && cd /tmp/s
 curl -fsSL --retry 3 --remote-name-all \
     "https://raw.githubusercontent.com/defrostediceman/stowah/$commit/{stowah,systemd/stowah.service,systemd/stowah.timer}"
 sha256sum -c <<SUMS
-b00afa82164c581d0aea20bd3e0bed29684be5bb2b8c8ce267b918611773e203  stowah
+48d43da49f69939aac35a1ac6c85429655d2e6257b9470d2581f03672f659d79  stowah
 3c89397fc6076ab7e80c7ca3a163c34178362812ea2b97dc47f6e6fec1e937c4  stowah.service
 6b603931b9c0fa503c03f9ecc5f01766f86f62e8c730b998ad026a1e6106cc08  stowah.timer
 SUMS
