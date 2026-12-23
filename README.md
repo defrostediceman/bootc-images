@@ -68,7 +68,7 @@ The minimal Fedora bootc system, changed in these ways:
     alone, in a private mount namespace, shows the image's, to compare with the deployment's own
     (`/sysroot/state/deploy/<digest>/etc`). Files the machine writes for itself (`machine-id`, SSH host keys, the
     `passwd`-style backups) are left out, & what was written while a confext was merged, in
-    `/var/lib/extensions.mutable/etc`, is compared too. A confext's own files are not drift. On ostree it is `ostree admin config-diff`.
+    `/var/lib/extensions.mutable/etc`, is compared too, so it can list files a merged confext wrote there. Only content counts, not modes or owners. On ostree it is `ostree admin config-diff`.
 - Login shells also read `/usr/lib/profile.d/*.sh`, so a sysext, which cannot reach `/etc/profile.d`, can add to them.
 - Home directories under `/var/home` get the right SELinux labels.
 
