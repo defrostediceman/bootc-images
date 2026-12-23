@@ -41,10 +41,10 @@ flowchart TB
   (Files, Disks, Ghostty, Firefox Beta, GNOME extensions) & Homebrew. They are dm-verity disk images, signed, kept in
   `/var/lib/extensions`.
 - **One confext per machine** is that machine's `/etc`: its hostname, users, firewall openings, add-ons, network files,
-  `stowah.toml`. It lives in a private repository, is signed the same way & kept in `/var/lib/confexts`. `/etc` stays
+  `stowah/config.toml`. It lives in a private repository, is signed the same way & kept in `/var/lib/confexts`. `/etc` stays
   writable while it is merged (`Mutable=yes`); what is written there goes to `/var/lib/extensions.mutable/etc`.
 - **stowah** (`/usr/bin/stowah`, pinned & checksummed in `fedora/Containerfile`) fetches the extensions, Flatpaks,
-  Homebrew formulae & Podman containers that a machine's `/etc/stowah.toml` lists. It does nothing until that file
+  Homebrew formulae & Podman containers that a machine's `/etc/stowah/config.toml` lists. It does nothing until that file
   exists.
 
 The rule for where a setting goes: a **secure default belongs in the image**, in `/usr` (`/usr/lib/sysctl.d`,
@@ -141,7 +141,7 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
 - `novatron-firewall.service` loads the nftables ruleset before the network comes up;
 - `novatron-growroot.service` grows the root partition & its file system (ext4 or XFS) to the end of the disk, if it is
   the last partition, so a small image can go on a big disk;
-- `shim-update`, `novatron-uki-addons` & `registry-login` run; `stowah.service` syncs what `/etc/stowah.toml` lists;
+- `shim-update`, `novatron-uki-addons` & `registry-login` run; `stowah.service` syncs what `/etc/stowah/config.toml` lists;
 - on the workstation, `novatron-authselect.service` enables the authselect features (fingerprint, `pam-u2f`) that bootc
   would otherwise never bring to an installed machine, `novatron-dconf.service` compiles the dconf databases after the
   confext, & `novatron-flatpak-preinstall.service` installs the Flatpaks named in `preinstall.d`.
@@ -187,7 +187,7 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
 1. Pick the image: `server:45` for headless, `workstation:45` for a desktop.
 2. Enrol the MOK on the hardware once (`run0 mokutil --import mok.der`, approve at reboot), then turn Secure Boot on.
 3. Write its confext tree in the private repository: hostname-specific files, `/etc/novatron/firewall.d/*.nft` for each
-   port it serves, `/etc/novatron/uki-addons` if any, `/etc/stowah.toml` (its own confext item first with a `check`,
+   port it serves, `/etc/novatron/uki-addons` if any, `/etc/stowah/config.toml` (its own confext item first with a `check`,
    then sysexts such as `homebrew` before any `brew` items, Flatpaks, containers), sysctl or modprobe exceptions, &
    a bootc timer schedule if it should update itself.
 4. Build & sign the confext with the [ext action](https://github.com/defrostediceman/actions), for the certificate in
