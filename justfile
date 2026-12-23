@@ -352,9 +352,9 @@ test:
     check "home is labelled" label /var/home/tester user_home_dir_t
     check ".ssh is labelled" label /var/home/tester/.ssh ssh_home_t
     check "names resolve through resolved" bash -c 'systemctl is-active systemd-resolved && resolvectl query localhost'
-    check "no LLMNR, & zram swap" bash -c '! resolvectl status | grep -q "+LLMNR" && swapon --show=NAME --noheadings | grep -q zram0'
-    check "no su, pkexec or other setuid programs run0 replaces" bash -c '! command -v su && ! command -v pkexec && test ! -e /usr/bin/newgrp'
-    check "the new kernel arguments & sysctls are in force" bash -c 'grep -q "module.sig_enforce=1" /proc/cmdline && grep -q "proc_mem.force_override=ptrace" /proc/cmdline && [ "$(sysctl -n kernel.io_uring_disabled)" = 1 ] && [ "$(sysctl -n net.ipv4.tcp_rfc1337)" = 1 ]'
+    check "no LLMNR, & zram swap" bash -c 'resolvectl status | grep -q -- "-LLMNR" && swapon --show=NAME --noheadings | grep -q zram0'
+    check "no su or other setuid programs run0 replaces" bash -c '! command -v su && test ! -e /usr/bin/newgrp -a ! -e /usr/bin/chsh'
+    check "the new kernel arguments & sysctls are in force" bash -c 'grep -q "proc_mem.force_override=ptrace" /proc/cmdline && [ "$(sysctl -n kernel.io_uring_disabled)" = 1 ] && [ "$(sysctl -n net.ipv4.tcp_rfc1337)" = 1 ]'
     check "timesyncd keeps the time" bash -c 'systemctl is-active systemd-timesyncd && ! rpm -q chrony'
     check "no NetworkManager, firewalld or sudo" bash -c '! rpm -q NetworkManager && ! rpm -q firewalld && ! rpm -q sudo'
     useradd -m -G wheel admin

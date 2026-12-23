@@ -1,6 +1,5 @@
 # Kernel hardening, sealed into the UKI's command line: memory zeroed when allocated, slab caches kept apart, a random
-# kernel stack offset per syscall, no legacy vsyscall page & a shuffled page allocator. /proc/PID/mem writes only by a
-# process that may ptrace it, the IOMMU always on & no PCI DMA before it is, & only signed kernel modules load, also
-# with Secure Boot off
+# kernel stack offset per syscall, no legacy vsyscall page, a shuffled page allocator & /proc/PID/mem writes only by a
+# process that may ptrace it
 kargs = ["init_on_alloc=1", "slab_nomerge", "randomize_kstack_offset=on", "vsyscall=none", "page_alloc.shuffle=1",
-    "proc_mem.force_override=ptrace", "iommu=force", "efi=disable_early_pci_dma", "module.sig_enforce=1"]
+    "proc_mem.force_override=ptrace"]
