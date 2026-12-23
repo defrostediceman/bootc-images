@@ -271,6 +271,7 @@ test-uki name cert confext="" confext_cert="":
     check "root's podman gets the registry login, in /run" bash -c 'cmp /etc/credstore/stowah.registry /run/containers/0/auth.json && stat -c %a /run/containers/0/auth.json | grep -qx 600'
     check "the provisioned file" bash -c '[ "$(cat /etc/provision-test)" = provisioned ] && stat -c %a /etc/provision-test | grep -qx 640'
     check "the UKI add-on it turns on is on the ESP, for the next boot" bash -c 'cmp /usr/lib/novatron/uki-addons/debugfs-off.addon.efi "$(bootctl --print-esp-path)/loader/addons/novatron-debugfs-off.addon.efi"'
+    check "novatron-audit finds nothing failing, & Secure Boot, the UKI, the TPM & the arguments ok" bash -c 'novatron-audit --json > /tmp/audit.json; rc=$?; jq -r ".[] | \"\(.status) \(.check) \(.detail)\"" /tmp/audit.json >&2; [ "$rc" = 0 ] || exit 1; for c in secure-boot boot-loader tpm2 kargs; do jq -e --arg c "$c" "any(.[]; .check == \$c and .status == \"ok\")" /tmp/audit.json > /dev/null || { echo "$c is not ok" >&2; exit 1; }; done'
     check "a secret sealed to the signed PCR 11 & PCR 7 unlocks" bash -c '[ -e /usr/lib/systemd/tpm2-pcr-public-key.pem ] || { echo "the UKI has no signed PCR 11"; exit 0; }; echo s3cret | systemd-creds encrypt --with-key=tpm2 --tpm2-public-key=/usr/lib/systemd/tpm2-pcr-public-key.pem --tpm2-pcrs=7 --name=t - /var/tmp/t.cred && systemd-creds decrypt --name=t /var/tmp/t.cred - | grep -qx s3cret'
     if [[ -n $CONFEXT ]]; then
         check "the machine's confext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-confext-sysroot.service | grep -q "^Finished" && systemd-confext status | grep -q "${0%.raw}"' "$CONFEXT"
@@ -446,6 +447,11 @@ test:
     check "the os-release names the kernel as its SYSEXT_LEVEL" grep -qx "SYSEXT_LEVEL=$(uname -r)" /usr/lib/os-release
     check "of two kernels' sysexts side by side, only this kernel's merged" test "$(cat /usr/share/kprobe/kernel)" = "$(uname -r)"
     check "& in the initramfs" bash -c 'journalctl -b -o cat -u systemd-sysext-sysroot.service | grep "kprobe-$(uname -r)" | grep -v kprobe-0.0.0'
+    audited=0
+    novatron-audit > /tmp/audit || audited=$?
+    sed 's/^/       /' /tmp/audit
+    check "novatron-audit finds nothing failing" test "$audited" = 0
+    check "& reports as JSON" bash -c 'novatron-audit --json | jq -e length'
     # what is merged: the good sysexts & the confext, or less
     merged() {
         local m=
@@ -1318,7 +1324,9 @@ lint:
     shellcheck="{{ podman }} run --rm --security-opt label=disable -v $PWD:/src:ro -w /src
         docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
     $shellcheck .test.sh .test-workstation.sh .test-homebrew.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
-        fedora/system-files/usr/bin/novatron-provision         sysexts/nvidia/usr/libexec/nvidia-cdi-generate sysexts/homebrew/usr/libexec/homebrew-setup sysexts/homebrew/usr/lib/profile.d/homebrew.sh \
+        fedora/system-files/usr/bin/novatron-provision fedora/system-files/usr/bin/novatron-audit \
+        fedora/system-files/usr/libexec/novatron-growroot fedora/system-files/usr/libexec/novatron-uki-addons \
+        sysexts/nvidia/usr/libexec/nvidia-cdi-generate sysexts/homebrew/usr/libexec/homebrew-setup sysexts/homebrew/usr/lib/profile.d/homebrew.sh \
         fedora/system-files/etc/profile.d/usr-lib-profile.sh
     $shellcheck -e SC2016,SC2154,SC2329 .checks-*.sh
 
