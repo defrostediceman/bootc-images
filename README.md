@@ -98,7 +98,8 @@ Files. They come from Flatpak or sysexts.
 - **Preinstalled Flatpaks:** none by default. A machine's confext names them in `/etc/flatpak/preinstall.d/*.preinstall`
   (or an image built on this one in `/usr/share/flatpak/preinstall.d`), such as `[Flatpak Preinstall org.gnome.Loupe]`
   with `Branch=stable` & `CollectionID=org.flathub.Stable`; see `man flatpak-preinstall`. `novatron-flatpak-preinstall`
-  runs `flatpak preinstall` at boot once the network is up, & every 15 minutes until it works. Each is installed once:
+  runs `flatpak preinstall` once the network is up, without holding up the boot, & again every 15 minutes if it fails,
+  up to eight times a day. Each is installed once:
   an app a user uninstalls stays gone, updates are `flatpak update`'s, & with no file left at all nothing is removed.
   stowah's `flatpak` items are the other way: a machine's managed list, installed & updated at each sync. Use preinstall
   for what an image or confext declares, stowah for what a machine keeps current.
@@ -108,6 +109,8 @@ Files. They come from Flatpak or sysexts.
   `EFI/systemd/shim*.efi` from the image's, & shim starts Fedora's signed `fwupd*.efi`, trusted through Fedora's
   certificate, so it works with Secure Boot on & no MOK. UDisks finds the boot partition for it. fwupd keeps its own
   defaults (shim for Secure Boot), so there is no `/etc/fwupd` change: fwupd reads config from `/etc` only.
+  fwupd copies shim only when it differs, so after an OS rollback it may put the older image's shim there; the worst
+  case is a capsule update that fails.
 - **GNOME defaults**, from `/usr/share/glib-2.0/schemas/zz0-novatron.gschema.override`, none locked: tap to click &
   no touchpad while typing, Night Light on its automatic schedule, new windows centred, minimise & maximise buttons, the
   battery percentage, Adwaita Sans, no window opened for inserted media, & old temporary & trash files removed. A

@@ -44,6 +44,7 @@ dracut --force --no-hostonly --kver "$kver" "/usr/lib/modules/$kver/initramfs.im
 du -sh "/usr/lib/modules/$kver/initramfs.img" /usr/lib/firmware
 files "/usr/lib/modules/$kver/initramfs.img" > /tmp/initrd
 comm -23 /tmp/initrd-base /tmp/initrd | grep . && { echo "the initramfs lost what the base's has" >&2; exit 1; }
+grep -E '/(mdadm|mdmon)$' /tmp/initrd && { echo "mdraid is in the initramfs" >&2; exit 1; }
 if [ "$(uname -m)" = x86_64 ]; then
     for f in i915.ko i915/mtl_guc_70.bin i915/mtl_huc_gsc.bin i915/mtl_dmc.bin xe.ko xe/lnl_guc_70.bin kernel/x86/microcode/GenuineIntel.bin; do
         grep -q "$f" /tmp/initrd || { echo "$f is not in the initramfs" >&2; exit 1; }
