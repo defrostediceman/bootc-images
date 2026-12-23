@@ -119,15 +119,29 @@ initramfs & a command line with the composefs digest of the image, so the kernel
 `/usr` are what was signed.
 
 - shim also trusts Fedora's own certificate, so someone who can write the ESP can still boot a Fedora-signed kernel
-  with their own initramfs & command line. The seal covers what novatron publishes, not that; a measured-boot TPM
-  policy would.
+  with their own initramfs & command line. The seal covers what novatron publishes, not that; secrets sealed to the
+  signed PCR 11 (below) do: they unlock only under a UKI novatron signed.
+- **Measured boot:** the UKI carries a signature of the PCR 11 values it measures to, made with the `publish`
+  environment's `PCR_PRIVATE_KEY` (unset, the UKI is not signed for PCR 11, & a test build signs it with a test key).
+  Its public half is `/usr/lib/systemd/tpm2-pcr-public-key.pem`, where `systemd-creds` & `systemd-cryptenroll` look for
+  it, so a secret sealed with `systemd-creds encrypt --with-key=tpm2 --tpm2-pcrs=7` binds to Secure Boot's state & to
+  any UKI that key signed: it keeps unlocking across updates, & not under anything else. Re-seal secrets sealed to
+  PCR 7 alone once a machine runs a UKI signed for PCR 11. `novatron-provision --seal` binds to it too, as the image
+  it runs from carries the key: a new `PCR_PRIVATE_KEY` means re-sealing every secret, so keep it backed up.
 - Enrol `MOK_CERT_DER` once: `run0 mokutil --import mok.der`, reboot & approve it in MokManager.
 - Install it with `bootc install to-disk --composefs-backend`, then put shim in front of systemd-boot with the image's
   `/usr/libexec/shim-update ESP`, ESP being the new disk's boot partition, mounted: bootc installs systemd-boot alone
   ([bootc#2512](https://github.com/bootc-dev/bootc/pull/2512)), which firmware refuses with Secure Boot on. From then on
   `shim-update.service` keeps both current, & machines follow their `45`, so each `bootc upgrade` brings a new signed UKI.
-- The command line holds `rw` & the digest only: the root partition is found by its type. Anything else, such as a
-  machine's `pci=realloc=on`, needs a signed UKI addon, not a change to the image. NVIDIA's driver settings, such as
+- The command line holds `rw`, the digest & the hardening arguments of `/usr/lib/bootc/kargs.d`: the root partition is
+  found by its type.
+- **UKI add-ons:** each image carries signed add-ons, listed in `fedora/uki-addons.conf`, in `/usr/lib/novatron/uki-addons`:
+  `nosmt`, `init-on-free`, `iommu-strict`, `debugfs-off`, `no-nouveau` & `lockdown`. A machine turns them on by
+  naming them, one a line, in `/etc/novatron/uki-addons` (its confext); `novatron-uki-addons.service` puts them on the
+  ESP, in `/loader/addons`, & takes away the ones no longer named, for the next boot. systemd-stub adds an add-on's
+  arguments only if the MOK signed it, so the command line stays one novatron signed. A machine's stowah confext item
+  can set `check = "systemctl reload novatron-uki-addons"`. A new argument, such as a machine's `pci=realloc=on`, is a
+  new line in `fedora/uki-addons.conf`. NVIDIA's driver settings, such as
   keeping nouveau away, belong to the [nvidia](#nvidia) sysext: nouveau is not in the initramfs, & the sysext's
   `modprobe.d` is merged before the root's udev loads drivers, so they apply only where its driver does.
 - arm64 is built & its UKI checked, but only amd64 is booted in the tests: the arm64 runners have no KVM. There,

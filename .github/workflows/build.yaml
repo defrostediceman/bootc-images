@@ -178,6 +178,7 @@ jobs:
       - env:
           MOK_PRIVATE_KEY: ${{ secrets.MOK_PRIVATE_KEY }}
           MOK_CERT_DER: ${{ secrets.MOK_CERT_DER }}
+          PCR_PRIVATE_KEY: ${{ secrets.PCR_PRIVATE_KEY }}
           CONFEXT: ${{ steps.confext.outputs.image }}
           CONFEXT_CERT: ${{ steps.confext.outputs.cert }}
         run: |

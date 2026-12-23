@@ -40,8 +40,11 @@ _uki name:
         *) echo "no sealed UKI image for {{ name }}: fedora or workstation" >&2; exit 1 ;;
     esac
 
-# Seal the built image NAME, fedora or workstation, as its VERSION-uki: shim, then systemd-boot & a UKI, both signed with
-# MOK_PRIVATE_KEY & MOK_CERT_DER (base64), else a test key made for this build, whose certificate goes to OUT/mok.der.
+# Seal the built image NAME, fedora or workstation, as its VERSION-uki: shim, then systemd-boot, the UKI add-ons of
+# fedora/uki-addons.conf & a UKI, all signed with MOK_PRIVATE_KEY & MOK_CERT_DER (base64), else a test key made for this
+# build, whose certificate goes to OUT/mok.der. The UKI's PCR 11 is signed with PCR_PRIVATE_KEY (base64 PEM), so secrets
+# sealed to it unlock under any UKI that key signed; a test build signs it with a test key, & a build signed with the MOK
+# but without PCR_PRIVATE_KEY not at all, as a key that changed at every build would lock secrets out at every update.
 # A first install learns the image's composefs digest, which the UKI's command line carries; machines install &
 # update the sealed image.
 seal-uki name out="output/uki":
@@ -63,16 +66,40 @@ seal-uki name out="output/uki":
     fi
     openssl x509 -inform DER -in "$keys/cert.der" -out "$keys/cert.pem"
     cp "$keys/cert.der" "$out/mok.der"
+    pcr=()
+    if [[ -n ${PCR_PRIVATE_KEY:-} ]]; then
+        (umask 077 && base64 -d <<< "$PCR_PRIVATE_KEY" > "$keys/pcr.key")
+    elif [[ -z ${MOK_PRIVATE_KEY:-} ]]; then
+        echo "signing the UKI's PCR 11 with a test key made for this build"
+        (umask 077 && openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$keys/pcr.key" 2> /dev/null)
+    else
+        echo "::warning::the UKI's PCR 11 is not signed: the PCR_PRIVATE_KEY secret is not set"
+    fi
+    if [[ -e $keys/pcr.key ]]; then
+        openssl pkey -in "$keys/pcr.key" -pubout -out "$keys/pcr.pem"
+        cp "$keys/pcr.pem" "$out/pcr.pem"
+        pcr=(COPY pcr.pem /usr/lib/systemd/tpm2-pcr-public-key.pem)
+    fi
+    mkdir -p "$keys/addons"
+    cp fedora/uki-addons.conf "$keys/addons.conf"
 
-    # shim starts systemd-boot by the MOK, as it does the UKI, & shim-update puts shim in front of it at install. It goes
-    # in /usr before the first install, which learns the digest of /usr
+    # shim starts systemd-boot by the MOK, as it does the UKI, & shim-update puts shim in front of it at install. They &
+    # the add-ons go in /usr before the first install, which learns the digest of /usr
     {{ podman }} run --rm --security-opt label=disable -v "$keys:/keys" "$built" bash -euo pipefail -c '
-        dnf -yq install --setopt=install_weak_deps=False sbsigntools > /dev/null
+        dnf -yq install --setopt=install_weak_deps=False sbsigntools systemd-ukify > /dev/null
         case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=aa64 ;; esac
         sbsign --key /keys/key --cert /keys/cert.pem --output "/keys/shim/systemd-boot$arch.efi" \
             "/usr/lib/systemd/boot/efi/systemd-boot$arch.efi"
-        sbverify --cert /keys/cert.pem "/keys/shim/systemd-boot$arch.efi"'
-    printf '%s\n' "FROM $built" "COPY shim/ /usr/lib/shim/" > "$keys/Containerfile"
+        sbverify --cert /keys/cert.pem "/keys/shim/systemd-boot$arch.efi"
+        while read -r name args; do
+            [[ -z $name || $name == \#* ]] && continue
+            ukify build --cmdline "$args" --signtool sbsign --secureboot-private-key /keys/key \
+                --secureboot-certificate /keys/cert.pem --output "/keys/addons/$name.addon.efi" > /dev/null
+            sbverify --cert /keys/cert.pem "/keys/addons/$name.addon.efi" > /dev/null
+            echo "the add-on $name: $args"
+        done < /keys/addons.conf'
+    printf '%s\n' "FROM $built" "COPY shim/ /usr/lib/shim/" "COPY addons/ /usr/lib/novatron/uki-addons/" "${pcr[*]}" \
+        > "$keys/Containerfile"
     {{ podman }} build --security-opt label=disable -t "$signed" -f "$keys/Containerfile" "$keys"
 
     # no kargs: what this install writes is the UKI's command line
@@ -106,6 +133,7 @@ seal-uki name out="output/uki":
         kver=$(ls /usr/lib/modules)
         ukify build --linux "/usr/lib/modules/$kver/vmlinuz" --initrd "/usr/lib/modules/$kver/initramfs.img" \
             --uname "$kver" --cmdline @/keys/cmdline --os-release @/usr/lib/os-release \
+            $([[ -e /keys/pcr.key ]] && echo --pcr-private-key /keys/pcr.key --pcr-public-key /keys/pcr.pem) \
             --signtool sbsign --secureboot-private-key /keys/key --secureboot-certificate /keys/cert.pem \
             --output "/keys/EFI/Linux/$kver.efi"
         sbverify --cert /keys/cert.pem "/keys/EFI/Linux/$kver.efi"'
@@ -122,9 +150,10 @@ test-uki name cert confext="" confext_cert="":
     uki=$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})
     read -r built repo <<< "$uki"
     port=${PORT:-2222} work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" boot.XXXXXX)
-    vm=
+    vm= tpm=
     cleanup() {
         [[ -z $vm ]] || kill "$vm" 2> /dev/null || true
+        [[ -z $tpm ]] || {{ podman }} rm -f "$tpm" > /dev/null 2>&1 || true
         sudo rm -rf "${work:?}"
     }
     trap cleanup EXIT
@@ -141,6 +170,7 @@ test-uki name cert confext="" confext_cert="":
     # a machine file, its paths relative to it, & options that override it (the hostname) or add to it (a file, bootc's)
     openssl passwd -6 -salt novatrontest provision1234 > "$work/hash"
     printf 'provisioned\n' > "$work/file"
+    printf 'debugfs-off\n' > "$work/addons"
     printf '{"auths":{"registry.example":{"auth":"dGVzdDp0ZXN0"}}}' > "$work/registry"
     mkdir -p "$work/tree/lib/provision-test" && printf 'kept\n' > "$work/tree/lib/provision-test/state"
     cat > "$work/machine.toml" << EOT
@@ -167,6 +197,7 @@ test-uki name cert confext="" confext_cert="":
     {{ podman }} run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
         -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "${built%:*}:{{ sealed_tag }}" \
         novatron-provision disk /work/disk.raw --machine /work/machine.toml --hostname novatron-test \
+        --file /etc/novatron/uki-addons=/work/addons:0644 \
         --file /etc/credstore/stowah.registry=/work/registry:0600 "${ext[@]}" -- --root-ssh-authorized-keys /work/key.pub
     [[ -O $work/disk.raw ]] || { echo "boot: bootc replaced $work/disk.raw" >&2; exit 1; }
     # as if copied onto a bigger disk: the root partition grows into the rest at boot
@@ -175,7 +206,7 @@ test-uki name cert confext="" confext_cert="":
     tools=localhost/novatron-uki-test
     {{ podman }} build -q -t "$tools" - > /dev/null << 'EOT'
     FROM quay.io/fedora/fedora:45
-    RUN dnf -y install --setopt=install_weak_deps=False python3-virt-firmware qemu-img
+    RUN dnf -y install --setopt=install_weak_deps=False python3-virt-firmware qemu-img swtpm
     EOT
     code=/usr/share/edk2/ovmf/OVMF_CODE_4M.secboot.qcow2 vars=/usr/share/edk2/ovmf/OVMF_VARS_4M.secboot.qcow2 format=qcow2
     [[ -e $code ]] || code=/usr/share/OVMF/OVMF_CODE_4M.ms.fd vars=/usr/share/OVMF/OVMF_VARS_4M.ms.fd format=raw
@@ -183,10 +214,17 @@ test-uki name cert confext="" confext_cert="":
         -v "$work:/work:ro" "$tools" bash -c 'ext=(); [[ ! -e /work/ext.der ]] || ext=(--add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 /work/ext.der)
             virt-fw-vars -i "/fw/$1" -o /tmp/vars --set-true SecureBootEnable \
             --add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 /mok.der "${ext[@]}" > /dev/null && cat /tmp/vars' - "${vars##*/}" > "$work/vars"
+    # in the tools' container, out of reach of the AppArmor profile some hosts give swtpm
+    mkdir "$work/tpm"
+    tpm=$({{ podman }} run -d --rm --security-opt label=disable -v "$work/tpm:/tpm" "$tools" \
+        swtpm socket --tpm2 --tpmstate dir=/tpm --ctrl "type=unixio,path=/tpm/sock,uid=$(id -u),gid=$(id -g),mode=0600")
+    for ((i = 0; i < 50; i++)); do [[ -S $work/tpm/sock ]] && break; sleep 0.1; done
+    [[ -S $work/tpm/sock ]] || { echo "boot: swtpm did not start" >&2; exit 1; }
     qemu-system-x86_64 -machine q35,accel=kvm,smm=on -global driver=cfi.pflash01,property=secure,value=on \
         -cpu host -smp 2 -m 4096 -display none -serial "file:$work/console" \
         -drive "if=pflash,format=$format,readonly=on,file=$code" -drive "if=pflash,format=$format,file=$work/vars" \
         -drive if=virtio,format=raw,file="$work/disk.raw" -device virtio-rng-pci \
+        -chardev socket,id=tpm,path="$work/tpm/sock" -tpmdev emulator,id=tpm0,chardev=tpm -device tpm-tis,tpmdev=tpm0 \
         -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22" &
     vm=$!
     run() {
@@ -232,10 +270,37 @@ test-uki name cert confext="" confext_cert="":
     check "the provisioned /var tree, labelled" bash -c 'ls -Z /var/lib/provision-test/state | tee /dev/stderr | grep -q ":var_lib_t:" && grep -qx kept /var/lib/provision-test/state'
     check "root's podman gets the registry login, in /run" bash -c 'cmp /etc/credstore/stowah.registry /run/containers/0/auth.json && stat -c %a /run/containers/0/auth.json | grep -qx 600'
     check "the provisioned file" bash -c '[ "$(cat /etc/provision-test)" = provisioned ] && stat -c %a /etc/provision-test | grep -qx 640'
+    check "the UKI add-on it turns on is on the ESP, for the next boot" bash -c 'cmp /usr/lib/novatron/uki-addons/debugfs-off.addon.efi "$(bootctl --print-esp-path)/loader/addons/novatron-debugfs-off.addon.efi"'
+    check "a secret sealed to the signed PCR 11 & PCR 7 unlocks" bash -c '[ -e /usr/lib/systemd/tpm2-pcr-public-key.pem ] || { echo "the UKI has no signed PCR 11"; exit 0; }; echo s3cret | systemd-creds encrypt --with-key=tpm2 --tpm2-public-key=/usr/lib/systemd/tpm2-pcr-public-key.pem --tpm2-pcrs=7 --name=t - /var/tmp/t.cred && systemd-creds decrypt --name=t /var/tmp/t.cred - | grep -qx s3cret'
     if [[ -n $CONFEXT ]]; then
         check "the machine's confext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-confext-sysroot.service | grep -q "^Finished" && systemd-confext status | grep -q "${0%.raw}"' "$CONFEXT"
         check "its user exists, with the password from its credential" bash -c 'getent passwd confuser && [ "$(getent shadow confuser | cut -d: -f2)" = "$(cat /etc/credstore/passwd.hashed-password.confuser)" ]'
     fi
+    exit "$fail"
+    EOF
+
+    boot=$(run cat /proc/sys/kernel/random/boot_id)
+    run systemctl reboot || true
+    for ((i = 0; i < 90; i++)); do
+        now=$(run cat /proc/sys/kernel/random/boot_id 2> /dev/null) && [[ $now != "$boot" ]] && break
+        kill -0 "$vm" && sleep 2
+    done
+    [[ ${now:-} && $now != "$boot" ]] || { tail -n 60 "$work/console"; echo "boot: no new boot after three minutes" >&2; exit 1; }
+    run bash -s << 'EOF'
+    fail=0
+    check() {
+        local what=$1
+        shift
+        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
+            echo "FAIL $what"
+            sed 's/^/       /' /tmp/out
+            fail=1
+        fi
+    }
+    check "it boots again, with no failed units" bash -c 'systemctl is-system-running --wait; [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
+    check "the add-on's argument is on the signed command line" bash -c 'cat /proc/cmdline; grep -qw debugfs=off /proc/cmdline'
+    check "the secret sealed last boot still unlocks" bash -c '[ -e /var/tmp/t.cred ] || exit 0; systemd-creds decrypt --name=t /var/tmp/t.cred - | grep -qx s3cret'
+    check "the root is not grown twice" bash -c '! journalctl -b -o cat -u novatron-growroot | grep "^growing"'
     exit "$fail"
     EOF
 
