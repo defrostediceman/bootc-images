@@ -24,7 +24,7 @@ dnf -y install --setopt=install_weak_deps=False \
     adwaita-sans-fonts bash-completion bolt flatpak fprintd fprintd-pam fwupd fwupd-efi gdm gnome-control-center gnome-shell \
     NetworkManager udisks2 \
     NetworkManager-wifi opensc pam-u2f pamu2fcfg pcsc-lite pcsc-lite-ccid thermald yubikey-manager \
-    pipewire-pulseaudio power-profiles-daemon upower \
+    pipewire-pulseaudio power-profiles-daemon upower libcamera libcamera-ipa pipewire-plugin-libcamera \
     alsa-sof-firmware alsa-ucm amd-ucode-firmware bluez cirrus-audio-firmware intel-audio-firmware intel-gpu-firmware \
     intel-npu-firmware intel-vsc-firmware iwlbluetooth-firmware iwlwifi-mld-firmware iwlwifi-mvm-firmware linux-firmware \
     realtek-firmware wireless-regdb $ucode
@@ -95,7 +95,7 @@ for u in systemd-networkd.service systemd-networkd.socket systemd-networkd-wait-
     systemd-networkd-varlink.socket systemd-networkd-varlink-metrics.socket; do
     [ "$(systemctl is-enabled "$u" 2> /dev/null)" = masked ] || { echo "$u is not masked" >&2; exit 1; }
 done
-rpm -q bluez power-profiles-daemon upower > /dev/null
+rpm -q bluez power-profiles-daemon upower libcamera-ipa pipewire-plugin-libcamera > /dev/null
 [ "$(uname -m)" != x86_64 ] || test -e /usr/lib64/dri/iHD_drv_video.so
 systemctl -q is-enabled NetworkManager.service gdm.service bluetooth.service nm-etc-connections.service
 fw=/usr/lib/firmware

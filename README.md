@@ -151,6 +151,9 @@ Files. They come from Flatpak or sysexts.
   comes with the [nvidia](#nvidia) sysext. AMD, Qualcomm, MediaTek, Broadcom & Atheros firmware is left out.
 - Intel's VA-API driver (`libva-intel-media-driver`, x86-64): video decode & encode on Intel graphics for host apps;
   Flatpaks bring their own from their runtime.
+- Cameras through libcamera & its PipeWire plugin, for the MIPI cameras of recent laptops (Intel IPU6): libcamera's
+  software ISP makes the picture, & WirePlumber hides the raw `ipu6` nodes. Apps reach it through PipeWire & the camera
+  portal (Snapshot, browsers, Flatpaks).
 
 ```dockerfile
 FROM ghcr.io/defrostediceman/novatron/fedora/workstation:45
