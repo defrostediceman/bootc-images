@@ -52,7 +52,7 @@ jobs:
       - if: matrix.arch == 'amd64'
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qq install -y --no-install-recommends ovmf qemu-system-x86 swtpm >/dev/null
+          sudo apt-get -qq install -y --no-install-recommends ovmf qemu-system-x86 >/dev/null
           sudo chmod 666 /dev/kvm
           just test
       # The nvidia sysext, for this build's kernel: x86-64 only, as NVIDIA's driver is.

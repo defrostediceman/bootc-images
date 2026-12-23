@@ -153,7 +153,7 @@ test-uki name cert confext="" confext_cert="":
     vm= tpm=
     cleanup() {
         [[ -z $vm ]] || kill "$vm" 2> /dev/null || true
-        [[ -z $tpm ]] || kill "$tpm" 2> /dev/null || true
+        [[ -z $tpm ]] || {{ podman }} rm -f "$tpm" > /dev/null 2>&1 || true
         sudo rm -rf "${work:?}"
     }
     trap cleanup EXIT
@@ -206,7 +206,7 @@ test-uki name cert confext="" confext_cert="":
     tools=localhost/novatron-uki-test
     {{ podman }} build -q -t "$tools" - > /dev/null << 'EOT'
     FROM quay.io/fedora/fedora:45
-    RUN dnf -y install --setopt=install_weak_deps=False python3-virt-firmware qemu-img
+    RUN dnf -y install --setopt=install_weak_deps=False python3-virt-firmware qemu-img swtpm
     EOT
     code=/usr/share/edk2/ovmf/OVMF_CODE_4M.secboot.qcow2 vars=/usr/share/edk2/ovmf/OVMF_VARS_4M.secboot.qcow2 format=qcow2
     [[ -e $code ]] || code=/usr/share/OVMF/OVMF_CODE_4M.ms.fd vars=/usr/share/OVMF/OVMF_VARS_4M.ms.fd format=raw
@@ -214,9 +214,10 @@ test-uki name cert confext="" confext_cert="":
         -v "$work:/work:ro" "$tools" bash -c 'ext=(); [[ ! -e /work/ext.der ]] || ext=(--add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 /work/ext.der)
             virt-fw-vars -i "/fw/$1" -o /tmp/vars --set-true SecureBootEnable \
             --add-mok 605dab50-e046-4300-abb6-3dd810dd8b23 /mok.der "${ext[@]}" > /dev/null && cat /tmp/vars' - "${vars##*/}" > "$work/vars"
+    # in the tools' container, out of reach of the AppArmor profile some hosts give swtpm
     mkdir "$work/tpm"
-    swtpm socket --tpm2 --tpmstate dir="$work/tpm" --ctrl type=unixio,path="$work/tpm/sock" &
-    tpm=$!
+    tpm=$({{ podman }} run -d --rm --security-opt label=disable -v "$work/tpm:/tpm" "$tools" \
+        swtpm socket --tpm2 --tpmstate dir=/tpm --ctrl "type=unixio,path=/tpm/sock,uid=$(id -u),gid=$(id -g),mode=0600")
     for ((i = 0; i < 50; i++)); do [[ -S $work/tpm/sock ]] && break; sleep 0.1; done
     [[ -S $work/tpm/sock ]] || { echo "boot: swtpm did not start" >&2; exit 1; }
     qemu-system-x86_64 -machine q35,accel=kvm,smm=on -global driver=cfi.pflash01,property=secure,value=on \
