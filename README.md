@@ -145,6 +145,9 @@ Files. They come from Flatpak or sysexts.
   audio (SOF, AVS, Cirrus amplifiers & ALSA's UCM profiles), camera (IVSC) & NPU, Realtek, the rest of `linux-firmware`,
   the Wi-Fi regulatory database & CPU microcode (early, in the initramfs). NVIDIA's GSP firmware
   comes with the [nvidia](#nvidia) sysext. AMD, Qualcomm, MediaTek, Broadcom & Atheros firmware is left out.
+- Cameras through libcamera & its PipeWire plugin, for the MIPI cameras of recent laptops (Intel IPU6): libcamera's
+  software ISP makes the picture, & WirePlumber hides the raw `ipu6` nodes. Apps reach it through PipeWire & the camera
+  portal (Snapshot, browsers, Flatpaks).
 
 ```dockerfile
 FROM ghcr.io/defrostediceman/novatron/fedora/workstation:45
