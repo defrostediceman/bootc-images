@@ -11,6 +11,7 @@ How a machine fits together, from boot to updates: [how a novatron machine works
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/nvidia:<kernel>` | amd64 |
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/workstation:45-<arch>` | x86-64, arm64 |
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/homebrew:45-<arch>` | x86-64, arm64 |
+| `ghcr.io/defrostediceman/novatron/fedora/sysext/cockpit:45-<arch>` | x86-64, arm64 |
 
 ## Fedora
 
@@ -502,6 +503,48 @@ file = "/etc/Brewfile"
 user = "linuxbrew"
 ```
 
+### cockpit
+
+[Cockpit](https://cockpit-project.org) for the base & the workstation, published as the workstation sysext is, as
+`cockpit:<hash>-<arch>` & `cockpit:45-<arch>`, with the machined & nftables pages of
+[cockpit-machined](https://github.com/defrostediceman/cockpit-machined). The hash covers every package's version, so a
+new plugin release or Fedora update publishes a new one at the next weekly or push build.
+
+| What | From | Key |
+|---|---|---|
+| Cockpit: `cockpit-ws`, `cockpit-bridge`, `cockpit-system`, `cockpit-storaged` & `cockpit-podman` | Fedora | Fedora's |
+| `cockpit-machined` (machines, containers, networkd, extensions & units) & `cockpit-nftables` (firewall) | the newest [release](https://github.com/defrostediceman/cockpit-machined/releases) | `E331 9381 AA1F 348D 6017 2DD3 B390 9256 06D8 4E2C D2B8 793B 439F 6918 EF6E BB26` |
+
+- The plugins follow their newest release, gated on their signature only: the key is checked against the SHA-256 pinned in
+  [its Containerfile](sysexts/cockpit/Containerfile) & by fingerprint, & each RPM must be signed by it, checked against
+  that key alone. A key that changes, or an unsigned RPM, fails the build.
+- It holds what the packages add to the base, QEMU too, which `cockpit-machined` needs for vmspawn, & no package of the
+  base's may change. It carries `ID=fedora` & `VERSION_ID=45`, so it merges on the base & the workstation, whatever the kernel.
+- `cockpit.socket` is enabled from `/usr`, so Cockpit listens on 9090 from the first boot with it, or after
+  `systemctl start cockpit.socket` once a refresh merged it. The firewall still drops 9090: a machine opens it in its confext.
+- Cockpit's PAM service is in `/usr/lib/pam.d`, & refuses root from `/usr/share/cockpit-sysext/disallowed-users`, as
+  Cockpit's own scriptlet would from `/etc`. `/etc/cockpit/disallowed-users` still refuses more.
+- Cockpit runs unconfined: its SELinux module (`cockpit-ws-selinux`) is left out, as a sysext cannot load policy.
+  `cockpit-selinux` is left out too: it needs setroubleshoot & auditd, with their configuration in `/etc`, which the
+  base does not run. NetworkManager's page is left out: the base uses networkd, which the machined page manages.
+- `cockpit-nftables` keeps its rules in a table of its own, `inet cockpit_nftables`, & novatron's firewall in
+  `inet novatron`: neither flushes the ruleset or touches the other's table. A packet is dropped if either table drops it,
+  so a rule on the Firewall page cannot let in what novatron's table drops, only keep out more. Ports are opened in
+  `/etc/novatron/firewall.d`.
+- `qemu-bridge-helper` is left out, as the packer refuses setuid files from packages.
+
+```toml
+[sysext.cockpit]
+image = "ghcr.io/defrostediceman/novatron/fedora/sysext/cockpit:45-x86-64"
+key = "/usr/share/pki/cosign.pub"
+```
+
+& in the machine's confext, `/etc/novatron/firewall.d/cockpit.nft`, to reach it from the network:
+
+```nft
+add rule inet novatron machine tcp dport 9090 accept
+```
+
 ## Signatures
 
 Images are signed with [cosign.pub](cosign.pub). To accept only signed ones, put this in `/etc/containers/policy.json`, under
@@ -542,6 +585,11 @@ every program & library in it finds its libraries, & that Ghostty & Firefox Beta
 `just sysext-tree homebrew OUT` & `just sysext-pack homebrew OUT` build the homebrew sysext for the built image;
 `just homebrew-sysext-test RAW CERT` checks it in a container, & `just test-homebrew RAW CERT` boots the base, merges it
 at runtime, checks `brew update` & has stowah install `hello` with it, then boots again with it merged in the initramfs.
+`just sysext-tree cockpit OUT` & `just sysext-pack cockpit OUT` build the cockpit sysext for the built image; `just
+cockpit-sysext-test RAW CERT` checks it in a container, & `just test-cockpit RAW CERT` boots the base, merges it at
+runtime, then boots again with it merged in the initramfs & checks that Cockpit answers on 9090, logs a user in but not
+root, & that the firewall keeps 9090 shut from outside, with `cockpit-nftables`' table beside it, until a rule in
+`/etc/novatron/firewall.d` opens it.
 
 `just nvidia` builds the nvidia sysext for the built image, packs & signs it with the
 [ext action](https://github.com/defrostediceman/actions)'s recipes (from `main`;

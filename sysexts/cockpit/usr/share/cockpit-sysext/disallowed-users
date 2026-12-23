@@ -1,0 +1,2 @@
+# Users Cockpit refuses, whatever /etc/cockpit/disallowed-users adds
+root

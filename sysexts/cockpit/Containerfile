@@ -1,0 +1,94 @@
+# The tree of the cockpit sysext, for the base BASE: Fedora's Cockpit with the machined & nftables pages of the newest
+# release of defrostediceman/cockpit-machined, taken only if its RPMs are signed by the pinned key. Only the files the
+# added packages own ship. Units their scriptlets enable are enabled from /usr/lib instead.
+ARG BASE=localhost/fedora-bootc:45
+
+FROM ${BASE} AS build
+ARG PLUGINS_KEY_SHA256=531dfdfa1ea173cf159bccba728fde57ea6a57896ab38de0946fd19ca544af21
+ARG PLUGINS_KEY_FPR=e3319381aa1f348d60172dd3b390925606d84e2cd2b8793b439f6918ef6ebb26
+
+RUN <<'EOF'
+set -euo pipefail
+mkdir /keys /rpms
+curl -fsSL --retry 3 -o /keys/plugins.asc https://raw.githubusercontent.com/defrostediceman/actions/main/RPM-GPG-KEY-defrostediceman
+echo "$PLUGINS_KEY_SHA256  /keys/plugins.asc" | sha256sum -c --quiet
+
+tag=$(curl -fsSL --retry 3 https://api.github.com/repos/defrostediceman/cockpit-machined/releases/latest | jq -er .tag_name)
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $tag" >&2; exit 1; }
+for p in cockpit-machined cockpit-nftables; do
+    curl -fsSL --retry 3 -o "/rpms/$p.rpm" \
+        "https://github.com/defrostediceman/cockpit-machined/releases/download/$tag/$p-${tag#v}-1.fc45.noarch.rpm"
+done
+
+# checked against the pinned key alone, & signed, not only digested
+rpmkeys --dbpath /tmp/plugins-db --import /keys/plugins.asc
+rpm --dbpath /tmp/plugins-db -q "gpg-pubkey-$PLUGINS_KEY_FPR"
+for r in /rpms/*.rpm; do
+    [ "$(rpmkeys --dbpath /tmp/plugins-db --checksig "$r")" = "$r: digests signatures OK" ] ||
+        { echo "$r is not signed by $PLUGINS_KEY_FPR" >&2; exit 1; }
+done
+rpmkeys --import /keys/plugins.asc
+
+rpm -qa | sort > /tmp/before
+find /etc/systemd -type l | sort > /tmp/links-before
+semodule -l | sort > /tmp/modules-before
+dnf -y install --setopt=install_weak_deps=False --setopt=localpkg_gpgcheck=1 cockpit-ws cockpit-bridge cockpit-system \
+    cockpit-storaged cockpit-podman /rpms/cockpit-machined.rpm /rpms/cockpit-nftables.rpm
+removed=$(rpm -qa | sort | comm -23 /tmp/before -)
+[ -z "$removed" ] || { echo "the packages upgrade or remove the base's, which a sysext cannot: $removed" >&2; exit 1; }
+for p in cockpit-machined cockpit-nftables; do
+    [ "$(rpm -q --qf '%{VERSION}' "$p")" = "${tag#v}" ] || { echo "$p is not ${tag#v}" >&2; exit 1; }
+done
+# cockpit-ws needs its SELinux module, which a sysext cannot load: it is left out, & Cockpit runs unconfined
+rpm -qa | sort | comm -13 /tmp/before - | grep -v -e '^gpg-pubkey-' -e '^cockpit-ws-selinux-' > /tmp/added
+modules=$(semodule -l | sort | comm -13 /tmp/modules-before - | grep -vx cockpit || true)
+[ -z "$modules" ] || { echo "the packages add SELinux modules, which a sysext cannot carry: $modules" >&2; exit 1; }
+# raid-check reads its settings from /etc/sysconfig, which is left out
+find /etc/systemd -type l | sort | comm -13 /tmp/links-before - | grep -vx /etc/systemd/system/timers.target.wants/raid-check.timer > /tmp/links || true
+odd=$(grep -vE '^/etc/systemd/(system|user)/[^/]+\.(wants|requires)/[^/]+$' /tmp/links || true)
+[ -z "$odd" ] || { echo "the packages' scriptlets link units in a way a sysext cannot carry: $odd" >&2; exit 1; }
+EOF
+
+# What the added packages own under /usr, but %ghost files. Of /etc, Cockpit's PAM service goes to /usr/lib/pam.d &
+# QEMU's module options to /usr/lib/modprobe.d; the rest is left out, as each works without it: Cockpit makes its
+# folders itself, & the others are examples, defaults or for hardware & features Cockpit does not use. Anything else
+# in /etc fails the build. qemu-bridge-helper is left out, as the packer refuses setuid files from packages.
+RUN <<'EOF'
+set -euo pipefail
+rpm -q --qf '[%{FILEFLAGS:fflags}\t%{FILENAMES}\n]' $(< /tmp/added) | awk -F'\t' '$1 !~ /g/ { print $2 }' | sort -u > /tmp/files
+etc=$(grep '^/etc/' /tmp/files | grep -vE '^/etc/(pam\.d/cockpit|modprobe\.d/(kvm|vhost)\.conf|(cockpit|libblockdev|libibverbs\.d|libnl|libreport|qemu|rdma|udisks2)(/.*)?|pki/nssdb(/.*)?|sasl2/qemu\.conf|sysconfig/raid-check)$' || true)
+[ -z "$etc" ] || { echo "the packages need files in /etc, which a sysext cannot carry: $etc" >&2; exit 1; }
+grep '^/usr/' /tmp/files | grep -v -e '^/usr/lib/\.build-id' -e '^/usr/libexec/qemu-bridge-helper$' > /tmp/ship
+odd=$(grep '[[:space:]"\\]' /tmp/ship || true)
+[ -z "$odd" ] || { echo "paths with spaces, quotes or backslashes: $odd" >&2; exit 1; }
+mkdir /tree
+dnf -q -y install tar
+tar -C / --no-recursion -cf - -T <(sed 's|^/||' /tmp/ship) | tar -C /tree -xf -
+while read -r l; do
+    mkdir -p "$(dirname "/tree/usr/lib/${l#/etc/}")"
+    ln -s "$(readlink "$l")" "/tree/usr/lib/${l#/etc/}"
+done < /tmp/links
+for f in modprobe.d/kvm.conf modprobe.d/vhost.conf; do
+    [ ! -e "/etc/$f" ] || install -D -m 0644 "/etc/$f" "/tree/usr/lib/$f"
+done
+
+# root is refused from /usr, as cockpit-ws's scriptlet writes it in /etc
+pam=/tree/usr/lib/pam.d/cockpit
+listfile='account    required     pam_listfile.so item=user sense=deny file=/etc/cockpit/disallowed-users onerr=succeed'
+grep -qxF "$listfile" /etc/pam.d/cockpit
+mkdir -p "${pam%/*}"
+sed "s|^${listfile//./\\.}\$|account    required     pam_listfile.so item=user sense=deny file=/usr/share/cockpit-sysext/disallowed-users onerr=fail\n&|" \
+    /etc/pam.d/cockpit > "$pam"
+grep -q 'file=/usr/share/cockpit-sysext/disallowed-users onerr=fail' "$pam"
+
+rpm -q --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n' $(< /tmp/added) | sort > /packages
+test -x /tree/usr/libexec/cockpit-ws -a -e /tree/usr/share/cockpit/machined/manifest.json -a -e /tree/usr/share/cockpit/nftables/manifest.json
+if find /tree -perm /6000 | grep .; then echo "setuid or setgid files" >&2; exit 1; fi
+EOF
+
+FROM scratch
+COPY --from=build /tree/usr /usr
+COPY --from=build /packages /packages
+COPY sysexts/cockpit/usr /usr
+
+LABEL org.opencontainers.image.source="https://github.com/defrostediceman/novatron"
