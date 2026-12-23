@@ -3,7 +3,7 @@ ARG BASE=localhost/fedora-bootc:45
 
 FROM ${BASE} AS base
 
-FROM quay.io/fedora/fedora:45 AS fetch
+FROM quay.io/fedora/fedora:46 AS fetch
 ARG NV_VERSION=620.85.02
 ARG NV_SHA256=7e4d8a1e690ca3d4b9bd5650d19450b864ef970eb4d0a8b3a74dfcb84395e534
 ARG NV_BOOT_VERSION=580.178.04
@@ -53,7 +53,7 @@ grep -q '/usr/bin/nvidia-smi$' /tmp/added
 test -e /tree/usr/lib64/libcuda.so.1
 EOF
 
-FROM quay.io/fedora/fedora:45 AS build
+FROM quay.io/fedora/fedora:46 AS build
 ARG KVER
 ARG RUST_VERSION=1.100.0
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH RUSTUP_TOOLCHAIN=${RUST_VERSION}
