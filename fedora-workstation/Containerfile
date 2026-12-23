@@ -120,6 +120,7 @@ done
 rpm -q bluez power-profiles-daemon upower libcamera-ipa pipewire-plugin-libcamera systemd-oomd-defaults > /dev/null
 udevadm verify --resolve-names=never /usr/lib/udev/rules.d/90-novatron-hide-extensions.rules
 [ "$(uname -m)" != x86_64 ] || test -e /usr/lib64/dri/iHD_drv_video.so
+test -e /usr/share/glvnd/egl_vendor.d/50_mesa.json
 systemctl -q is-enabled NetworkManager.service gdm.service bluetooth.service nm-etc-connections.service
 fw=/usr/lib/firmware
 ls $fw/intel/iwlwifi/iwlwifi-gl-c0-fm-c0-*.ucode.xz $fw/intel/iwlwifi/iwlwifi-so-a0-gf-a0-*.ucode.xz $fw/intel/ibt-0291-0291.sfi.xz \

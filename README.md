@@ -169,7 +169,8 @@ Files. They come from Flatpak or sysexts.
 - Intel's VA-API driver (`libva-intel-media-driver`, x86-64): video decode & encode on Intel graphics for host apps;
   Flatpaks bring their own from their runtime.
 - Cameras through libcamera & its PipeWire plugin, for the MIPI cameras of recent laptops (Intel IPU6): libcamera's
-  software ISP makes the picture, & WirePlumber hides the raw `ipu6` nodes. Apps reach it through PipeWire & the camera
+  software ISP makes the picture on the GPU, through Mesa's EGL (with NVIDIA's first it gets no context: a black
+  picture), & WirePlumber hides the raw `ipu6` nodes. Apps reach it through PipeWire & the camera
   portal (Snapshot, browsers, Flatpaks).
 
 ```dockerfile
