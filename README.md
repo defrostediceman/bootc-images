@@ -154,8 +154,9 @@ podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -
 ```
 
 - It runs `bootc install to-disk --composefs-backend`, puts shim in front of systemd-boot, & anything after `--` goes to
-  bootc. Only the working folder is in the container, so the files it reads go there; truncating the disk first keeps
-  it yours, not root's.
+  bootc. Mount the folder with the files it reads; truncating the disk first keeps it yours, not root's.
+- The container is privileged, so any path given is read, the host's too through `/proc/1/root`: the options & a
+  machine file are as trusted as each other & the command line. Paths with `..` or in `/proc` are refused, as mistakes.
 - The machine's details go into the install's `/etc` as the drop-ins systemd reads at boot, labelled as the image's
   policy labels them: `/etc/hostname`; `sysusers.d` & `credstore/passwd.hashed-password.<user>` for
   `systemd-sysusers`; `tmpfiles.d` for the home (from `/etc/skel`), `authorized_keys` & the files, which are made at the
@@ -169,6 +170,54 @@ podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -
   its disk, & `--seal NAME=FILE` also seals a secret with its TPM into `/etc/credstore.encrypted`, such as stowah's
   `stowah.registry` login. It is sealed without PCRs, which differ between the live system & the install; reseal it on
   the machine to bind it to its Secure Boot state.
+
+### A machine file
+
+Instead of the options, `--machine FILE` describes the machine in one TOML file, kept with its confext:
+
+```
+hostname = "teletraan"
+confext = "teletraan.raw"
+var_tree = "var"
+
+[user]
+name = "lewis"
+uid = 1000
+groups = ["wheel"]
+password_hash_file = "lewis.hash"
+ssh_key_files = ["lewis.pub"]
+
+[[file]]
+path = "/etc/credstore/foo"
+source = "foo"
+mode = "0600"
+
+[seal]
+"stowah.registry" = "/run/secret/registry"
+
+[bootc]
+args = ["--wipe"]
+```
+
+```
+podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev \
+    -v /var/lib/containers:/var/lib/containers -v ./machines/teletraan:/machine:ro \
+    ghcr.io/defrostediceman/novatron/fedora/server:45 \
+    novatron-provision install /dev/nvme0n1 --machine /machine/machine.toml
+```
+
+- The keys are the options': `hostname`, `size` (a number is GiB), `confext` & `var_tree` (a string or a list), & in `[user]` `name`, `uid`,
+  `groups`, `password_hash_file` or `password_hash`, `ssh_keys` & `ssh_key_files`; each `[[file]]` has a `path`, a
+  `source` & maybe a `mode`; `[seal]` maps credential names to files, for install only; `[bootc]` `args` go to bootc.
+  Only `[seal]`'s keys may be quoted, & `[user]` needs a `name`.
+- Relative paths are the machine file's folder's, so mount that folder in the container, read-only, & name the file
+  by its path there.
+- Options on the command line win: `--hostname`, `--size` & `--password-hash-file` replace the file's, `--user` replaces
+  its name, UID & groups, a `--file` replaces the file's at the same path, & the rest add to its lists, with the
+  options after `--` after its bootc `args`. A file the command line overrides is not read.
+- Both are checked the same way, once. An unknown key or table, a key or a `[[file]]` path twice or anything outside the subset (strings,
+  whole numbers & lists of strings, which may span lines, with `#` comments) is an error, which names the line but
+  never a value, as a password hash may be one. It is parsed in bash, as the image has no TOML parser.
 
 ### Installing a machine with a confext
 
