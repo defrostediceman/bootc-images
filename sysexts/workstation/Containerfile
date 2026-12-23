@@ -27,7 +27,7 @@ printf '%s\n' '[mozilla]' 'name=Mozilla' 'baseurl=https://packages.mozilla.org/r
 rpm -qa | sort > /tmp/before
 find /etc/systemd -type l | sort > /tmp/links-before
 semodule -l | sort > /tmp/modules-before
-dnf -y install --setopt=install_weak_deps=False nautilus ghostty firefox-beta gnome-extensions-app \
+dnf -y install --setopt=install_weak_deps=False nautilus ghostty firefox-beta gnome-disk-utility gnome-extensions-app \
     gnome-shell-extension-appindicator gnome-shell-extension-background-logo gnome-shell-extension-blur-my-shell \
     gnome-shell-extension-caffeine gnome-shell-extension-dash-to-dock gnome-shell-extension-just-perfection \
     gnome-shell-extension-launch-new-instance

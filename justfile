@@ -769,6 +769,8 @@ test-workstation *exts:
         return 1
     }
     check "GDM shows its greeter" greeter
+    check "fingerprint & FIDO key login are on" bash -c '[ "$(systemctl show -P Result novatron-authselect)" = success ] && authselect current | grep -qx -- "- with-fingerprint" && authselect current | grep -qx -- "- with-pam-u2f"'
+    check "a machine missing them gets them back at boot" bash -c 'authselect disable-feature with-pam-u2f > /dev/null && /usr/libexec/novatron-authselect | grep -qx "enabled with-pam-u2f" && authselect current | grep -qx -- "- with-pam-u2f"'
     dev=$(nmcli -g DEVICE,TYPE device | awk -F: '$2 == "ethernet" { print $1; exit }')
     check "NetworkManager owns the wired link" bash -c "systemctl is-active NetworkManager && [ \"\$(nmcli -g GENERAL.STATE device show '$dev')\" = '100 (connected)' ]"
     check "networkd does not run" bash -c '! systemctl is-active systemd-networkd.service systemd-networkd-resolve-hook.socket systemd-networkd-varlink.socket && ! pgrep -x systemd-networkd'
@@ -827,6 +829,7 @@ test-workstation *exts:
                 check "Ghostty runs" bash -c 'ghostty --version | grep "^Ghostty "'
                 check "Firefox Beta runs" bash -c 'firefox-beta --version | grep -E "^Mozilla Firefox [0-9.]+b[0-9]+$"'
                 check "Nautilus runs" nautilus_runs
+                check "GNOME Disks is there" test -x /usr/bin/gnome-disks
                 ;;
         esac
         rm -f "/run/extensions/$f" "/run/verity.d/${f%.raw}.crt"

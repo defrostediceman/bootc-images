@@ -73,13 +73,13 @@ networkd=(systemd-networkd.service systemd-networkd.socket systemd-networkd-wait
 systemctl disable "${networkd[@]}"
 systemctl mask "${networkd[@]}"
 systemctl enable NetworkManager.service NetworkManager-wait-online.service gdm.service bluetooth.service nm-etc-connections.service \
-    pcscd.socket thermald.service fwupd-refresh.timer novatron-flatpak-preinstall.service
+    pcscd.socket thermald.service fwupd-refresh.timer novatron-flatpak-preinstall.service novatron-authselect.service
 systemctl set-default graphical.target
-# fingerprint login & run0 where a reader is & a finger enrolled (Settings → Users); a password still works
-authselect enable-feature with-fingerprint
+# fingerprint login & run0 where a reader is & a finger enrolled (Settings → Users), & a YubiKey (or other FIDO key)
+# where one is registered with pamu2fcfg in ~/.config/Yubico/u2f_keys; a password still works. Installed machines get
+# them at boot from novatron-authselect.service
+/usr/libexec/novatron-authselect
 authselect current | grep -qx -- '- with-fingerprint'
-# a YubiKey (or other FIDO key) where one is registered with pamu2fcfg in ~/.config/Yubico/u2f_keys; a password still works
-authselect enable-feature with-pam-u2f
 authselect current | grep -qx -- '- with-pam-u2f'
 rm -rf /run/dnf /run/mdadm /run/samba /run/selinux-policy /tmp/* /var/log/* /var/cache/* /var/lib/*
 EOF

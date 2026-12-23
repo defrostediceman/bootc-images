@@ -103,6 +103,9 @@ Files. They come from Flatpak or sysexts.
 - mDNS through the firewall, for finding printers, casting & `.local` names.
 - fprintd, with authselect's `with-fingerprint`: where there is a reader, enrol a finger in Settings → Users, & GDM, the
   lock screen & `run0` take it as well as the password.
+- `novatron-authselect.service` enables the authselect features of `/usr/lib/novatron/authselect-features` (or a
+  machine's own `/etc/novatron/authselect-features`) at boot where they are missing: bootc keeps a machine's own PAM
+  files over a new image's, so a feature the image adds would otherwise never reach a machine already installed.
 - YubiKeys & other FIDO keys: `pam-u2f` with authselect's `with-pam-u2f`, so a key registered with
   `pamu2fcfg > ~/.config/Yubico/u2f_keys` logs in & unlocks `run0` too; `pcscd` (socket-activated), OpenSC & `ykman`
   for smart-card use. `bash-completion` for the shell.
@@ -411,6 +414,7 @@ so a rebuild that changes nothing publishes nothing new.
 | What | From | Key |
 |---|---|---|
 | Files (Nautilus) | Fedora | Fedora's |
+| Disks (`gnome-disk-utility`) | Fedora | Fedora's; not a Flatpak, as it needs the disks themselves |
 | [Ghostty](https://ghostty.org) | the [scottames/ghostty](https://copr.fedorainfracloud.org/coprs/scottames/ghostty/) COPR | `2DEF B319 CCC3 F393 B6DA EAB2 97C8 3CA0 FEB5 DAFB` |
 | Firefox Beta | [Mozilla's RPM repository](https://packages.mozilla.org/rpm/firefox) | `14F2 6682 D091 6CDD 81E3 7B6D 61B7 B526 D98F 0353` |
 | GNOME Extensions & the extensions AppIndicator, Background Logo, Blur my Shell, Caffeine, Dash to Dock, Just Perfection & Launch new instance, installed but not turned on | Fedora | Fedora's |

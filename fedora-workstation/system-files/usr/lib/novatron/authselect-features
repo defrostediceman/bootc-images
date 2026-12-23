@@ -1,0 +1,5 @@
+# authselect features every workstation has, enabled at boot where missing: bootc keeps a machine's own PAM files
+# over a new image's, so a feature added to the image would otherwise never reach a machine already installed.
+# A machine lists its own in /etc/novatron/authselect-features instead.
+with-fingerprint
+with-pam-u2f
