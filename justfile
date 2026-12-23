@@ -267,6 +267,8 @@ test-uki name cert confext="" confext_cert="":
     check "the provisioned hostname" bash -c '[ "$(hostname)" = novatron-test ]'
     check "the provisioned user, in wheel, with its password" bash -c 'id provtest | grep -q wheel && [ "$(getent shadow provtest | cut -d: -f2)" = "$0" ]' "$HASH"
     check "its home & SSH key, owned & labelled" bash -c 'stat -c "%U %a %C" /var/home/provtest/.ssh/authorized_keys | tee /dev/stderr | grep -qE "^provtest 600 .*:ssh_home_t:"'
+    check "a user with a password asks for it in run0: no rule lets it in without" bash -c '[ ! -e /etc/polkit-1/rules.d/49-novatron-provision.rules ]'
+    check "importd may log, mark images immutable & read /proc/net" bash -c 'semodule -l | grep -qx importd'
     check "the provisioned /var tree, labelled" bash -c 'ls -Z /var/lib/provision-test/state | tee /dev/stderr | grep -q ":var_lib_t:" && grep -qx kept /var/lib/provision-test/state'
     check "root's podman gets the registry login, in /run" bash -c 'cmp /etc/credstore/stowah.registry /run/containers/0/auth.json && stat -c %a /run/containers/0/auth.json | grep -qx 600'
     check "the provisioned file" bash -c '[ "$(cat /etc/provision-test)" = provisioned ] && stat -c %a /etc/provision-test | grep -qx 640'

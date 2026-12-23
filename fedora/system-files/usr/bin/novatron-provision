@@ -24,7 +24,8 @@ novatron-provision install DEVICE [OPTION]... [-- BOOTC-INSTALL-OPTION...]   (on
                               a login user (UID 1000 by default)
   --password-hash-file FILE   the user's password as a crypt hash: openssl passwd -6 > FILE
   --ssh-key KEY, --ssh-key-file FILE
-                              the user's SSH keys; each may be given more than once
+                              the user's SSH keys; each may be given more than once. With keys & no password,
+                              the user runs run0 without one, as it would have no other way to root
   --file PATH=SOURCE[:MODE]   a file in /etc or /var, made at boot if it is not there (mode 0644 by default)
   --confext FILE.raw          a signed confext, in /var/lib/confexts
   --var-tree DIR              DIR's contents copied into /var, labelled, such as lib/stowah & lib/confexts
@@ -410,6 +411,11 @@ if [[ -n $user ]]; then
     if ((${#keys[@]})); then
         tmpfiles+="d /var/home/$user/.ssh 0700 $user $user -"$'\n'
         tmpfiles+="f~ /var/home/$user/.ssh/authorized_keys 0600 $user $user - $(printf '%s\n' "${keys[@]}" | base64 -w0)"$'\n'
+        # With no password the user would have no way to root, as run0 asks for one: until a confext says otherwise
+        [[ -n $hash ]] || printf '%s\n' '// novatron-provision: an SSH-key-only user runs run0 without a password' \
+            'polkit.addRule(function(action, subject) {' \
+            "    if (subject.user === \"$user\" && action.id === \"org.freedesktop.systemd1.manage-units\") {" \
+            '        return polkit.Result.YES;' '    }' '});' | put polkit-1/rules.d/49-novatron-provision.rules 0644
     fi
 fi
 for f in "${files[@]}"; do

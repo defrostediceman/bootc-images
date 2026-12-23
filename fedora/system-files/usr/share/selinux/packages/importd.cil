@@ -1,0 +1,6 @@
+; systemd-pull, for the machined page of the cockpit sysext & any other caller that downloads with systemd-importd's
+; tools. Without these it loses what it writes to the log its caller hands it (a file in /run), cannot mark a finished
+; image immutable, & cannot read /proc/net.
+(allow systemd_importd_t initrc_var_run_t (file (getattr append write ioctl)))
+(allow systemd_importd_t self (capability (linux_immutable)))
+(allow systemd_importd_t proc_net_t (lnk_file (read)))
