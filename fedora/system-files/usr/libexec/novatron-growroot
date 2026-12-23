@@ -3,15 +3,17 @@
 # its first size, & its backup GPT header in the middle. Only the last partition grows, so nothing is ever moved.
 set -euo pipefail
 
-part=$(findmnt -nvo SOURCE /sysroot) || exit 0
+# The UKI has no root=: the initramfs mounts the root by a link, such as /dev/gpt-auto-root
+part=$(realpath -e "$(findmnt -nvo SOURCE /sysroot)") || { echo "no block device under /sysroot: left as it is"; exit 0; }
 fstype=$(findmnt -nvo FSTYPE /sysroot)
 name=${part##*/}
-[[ -b $part && -r /sys/class/block/$name/partition ]] || exit 0
+[[ -b $part && -r /sys/class/block/$name/partition ]] || { echo "$part is not a partition: left as it is"; exit 0; }
 
 n=$(< "/sys/class/block/$name/partition")
 start=$(< "/sys/class/block/$name/start")
 end=$((start + $(< "/sys/class/block/$name/size")))
 disk=/dev/$(lsblk -no PKNAME "$part")
+[[ $(blkid -po value -s PTTYPE "$disk") == gpt ]] || { echo "$disk has no GPT: left as it is"; exit 0; }
 
 for p in /sys/class/block/"${disk##*/}"/*/start; do
     (( $(< "$p") <= start )) || { echo "the root partition is not the last one: left as it is"; exit 0; }
