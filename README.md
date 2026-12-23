@@ -524,9 +524,8 @@ new plugin release or Fedora update publishes a new one at the next weekly or pu
   `systemctl start cockpit.socket` once a refresh merged it. The firewall still drops 9090: a machine opens it in its confext.
 - Cockpit's PAM service is in `/usr/lib/pam.d`, & refuses root from `/usr/share/cockpit-sysext/disallowed-users`, as
   Cockpit's own scriptlet would from `/etc`. `/etc/cockpit/disallowed-users` still refuses more.
-- Cockpit runs unconfined: its SELinux module (`cockpit-ws-selinux`) is left out, as a sysext cannot load policy.
-  Without it, `cockpit-session` may not move a session into the user's SELinux context, so its PAM service leaves
-  `pam_selinux` out & a session stays unconfined, as Cockpit is.
+- Cockpit runs confined: its SELinux module (`cockpit-ws-selinux`) is in the base image, as a sysext cannot load
+  policy, & each session moves into its user's SELinux context.
   `cockpit-selinux` is left out too: it needs setroubleshoot & auditd, with their configuration in `/etc`, which the
   base does not run. NetworkManager's page is left out: the base uses networkd, which the machined page manages.
 - `cockpit-nftables` keeps its rules in a table of its own, `inet cockpit_nftables`, & novatron's firewall in

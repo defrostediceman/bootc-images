@@ -1386,6 +1386,7 @@ test-cockpit raw cert:
     check "Cockpit logs a user in, through PAM" bash -c 'code=$(login tester Cockpit-test-1); echo "$code"; [ "$code" = 200 ] || { journalctl -b --no-pager -o cat -t cockpit-session -t cockpit-ws -u "cockpit*" | tail -n 20; ausearch -m avc -ts recent 2> /dev/null | tail -n 20; journalctl -b --no-pager -o cat -k -g avc | tail -n 10; false; }'
     check "& not with a wrong password" bash -c '[ "$(login tester wrong)" != 200 ]'
     check "& refuses root" bash -c 'code=$(login root Cockpit-test-1); echo "$code"; [ "$code" != 200 ]'
+    check "Cockpit runs confined, & the session in its user's context" bash -c 'ps -eZ | tee /dev/stderr | grep -E "cockpit_ws_t.* cockpit-ws$" > /dev/null && ! ps -eZ | grep -E "cockpit-(ws|session)$" | grep -q unconfined_service_t'
     check "the novatron firewall drops what it does not let in, & 9090 is not let in" bash -c 'nft list chain inet novatron input | grep -q "policy drop;" && ! nft list table inet novatron | grep -q 9090'
     mkdir -p /etc/nftables
     printf '%s\n' 'table inet cockpit_nftables' 'delete table inet cockpit_nftables' \

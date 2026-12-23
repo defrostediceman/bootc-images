@@ -39,9 +39,10 @@ removed=$(rpm -qa | sort | comm -23 /tmp/before -)
 for p in cockpit-machined cockpit-nftables; do
     [ "$(rpm -q --qf '%{VERSION}' "$p")" = "${tag#v}" ] || { echo "$p is not ${tag#v}" >&2; exit 1; }
 done
-# cockpit-ws needs its SELinux module, which a sysext cannot load: it is left out, & Cockpit runs unconfined
-rpm -qa | sort | comm -13 /tmp/before - | grep -v -e '^gpg-pubkey-' -e '^cockpit-ws-selinux-' > /tmp/added
-modules=$(semodule -l | sort | comm -13 /tmp/modules-before - | grep -vx cockpit || true)
+# cockpit-ws's SELinux module is in the base image, so Cockpit runs confined
+rpm -q cockpit-ws-selinux > /dev/null
+rpm -qa | sort | comm -13 /tmp/before - | grep -v '^gpg-pubkey-' > /tmp/added
+modules=$(semodule -l | sort | comm -13 /tmp/modules-before - || true)
 [ -z "$modules" ] || { echo "the packages add SELinux modules, which a sysext cannot carry: $modules" >&2; exit 1; }
 # raid-check reads its settings from /etc/sysconfig, which is left out
 find /etc/systemd -type l | sort | comm -13 /tmp/links-before - | grep -vx /etc/systemd/system/timers.target.wants/raid-check.timer > /tmp/links || true
@@ -72,17 +73,17 @@ for f in modprobe.d/kvm.conf modprobe.d/vhost.conf; do
     [ ! -e "/etc/$f" ] || install -D -m 0644 "/etc/$f" "/tree/usr/lib/$f"
 done
 
-# root is refused from /usr, as cockpit-ws's scriptlet writes it in /etc. Without its module cockpit-session runs
-# unconfined & may not move a session into the user's SELinux context, so the session stays in its own.
+# root is refused from /usr, as cockpit-ws's scriptlet writes it in /etc. pam_selinux stays: with the base's module,
+# cockpit-session moves each session into its user's SELinux context.
 pam=/tree/usr/lib/pam.d/cockpit
 listfile='account    required     pam_listfile.so item=user sense=deny file=/etc/cockpit/disallowed-users onerr=succeed'
 grep -qxF "$listfile" /etc/pam.d/cockpit
 [ "$(grep -c '^session *required *pam_selinux\.so' /etc/pam.d/cockpit)" = 2 ]
 mkdir -p "${pam%/*}"
 sed -e "s|^${listfile//./\\.}\$|account    required     pam_listfile.so item=user sense=deny file=/usr/share/cockpit-sysext/disallowed-users onerr=fail\n&|" \
-    -e '/^session *required *pam_selinux\.so/d' -e '/pam_selinux\.so .* should /d' /etc/pam.d/cockpit > "$pam"
+    /etc/pam.d/cockpit > "$pam"
 grep -q 'file=/usr/share/cockpit-sysext/disallowed-users onerr=fail' "$pam"
-if grep pam_selinux "$pam"; then echo "pam_selinux is still in $pam" >&2; exit 1; fi
+[ "$(grep -c '^session *required *pam_selinux\.so' "$pam")" = 2 ]
 
 rpm -q --qf '%{NAME}-%{EPOCHNUM}:%{VERSION}-%{RELEASE}.%{ARCH}\n' $(< /tmp/added) | sort > /packages
 test -x /tree/usr/libexec/cockpit-ws -a -e /tree/usr/share/cockpit/machined/manifest.json -a -e /tree/usr/share/cockpit/nftables/manifest.json
