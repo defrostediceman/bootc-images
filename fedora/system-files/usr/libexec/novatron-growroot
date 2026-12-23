@@ -25,7 +25,15 @@ done
 echo "growing $part to the end of $disk"
 sfdisk --no-reread --no-tell-kernel --relocate gpt-bak-std "$disk"
 echo ', +' | sfdisk --no-reread --no-tell-kernel --quiet -N "$n" "$disk"
-partx --update --nr "$n" "$disk"
+# The kernel can take a moment to see the bigger partition: wait for it, or resize2fs finds nothing to do
+old=$(< "/sys/class/block/$name/size")
+for _ in $(seq 20); do
+    partx --update --nr "$n" "$disk"
+    udevadm settle --timeout=5 || true
+    (( $(< "/sys/class/block/$name/size") > old )) && break
+    sleep 0.5
+done
+(( $(< "/sys/class/block/$name/size") > old )) || { echo "the kernel still sees the old size of $part: its file system did not grow" >&2; exit 1; }
 
 # /sysroot may be mounted read-only: grow it through a writable copy of the mount, in a namespace of its own
 # shellcheck disable=SC2016
