@@ -1212,7 +1212,8 @@ test-homebrew raw cert:
     check "& as linuxbrew" bash -c 'cd / && runuser -u linuxbrew -- /home/linuxbrew/.linuxbrew/bin/brew --version | grep "^Homebrew "'
     check "root's brew updates it, as linuxbrew" bash -c 'cd /root && /usr/bin/brew update'
     printf '%s\n' 'brew "hello"' > /etc/Brewfile
-    printf '%s\n' '[brew.tools]' 'file = "/etc/Brewfile"' 'user = "linuxbrew"' > /etc/stowah.toml
+    mkdir -p /etc/stowah
+    printf '%s\n' '[brew.tools]' 'file = "/etc/Brewfile"' 'user = "linuxbrew"' > /etc/stowah/config.toml
     check "stowah installs a formula" stowah sync
     check "every user finds it, after the system's tools" bash -c 'runuser -l tester -c "command -v hello && hello" | tee /dev/stderr | grep -qx "Hello, world!" && runuser -l tester -c "echo \$PATH" | grep -q ":/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin$"'
     check "& root, from a login shell, as run0 --via-shell gives it" bash -c 'bash -lc "hello" | grep -qx "Hello, world!"'
