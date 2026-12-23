@@ -441,7 +441,7 @@ test:
     check "its units are labelled" label /etc/systemd/system/probe.service systemd_unit_file_t
     check "a signed sysext merged in the initramfs" bash -c '[ "$(probe-ext)" = probe-ext-ok ] && journalctl -b -o cat -u systemd-sysext-sysroot.service | grep -q probe-ext'
     check "its files are labelled" label /usr/bin/probe-ext bin_t
-    check "/usr takes a write while it is merged, & a refresh drops it" bash -c 'touch /usr/bin/probe-ephemeral && systemd-sysext refresh && test ! -e /usr/bin/probe-ephemeral && [ "$(probe-ext)" = probe-ext-ok ]'
+    check "/usr takes a write while it is merged, & a refresh drops it" bash -c 'touch /usr/bin/probe-ephemeral && systemd-sysext refresh --always-refresh=yes && test ! -e /usr/bin/probe-ephemeral && [ "$(probe-ext)" = probe-ext-ok ]'
     check "a sysext of this kernel's level merged" test -e /usr/share/ext-test/level-ok
     check "one of another kernel's did not" test ! -e /usr/share/ext-test/level-bad
     check "one of this VERSION_ID still merges" test -e /usr/share/ext-test/vid

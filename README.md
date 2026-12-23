@@ -25,7 +25,7 @@ The minimal Fedora bootc system, changed in these ways:
 - **Extensions:** confexts & sysexts in `/var/lib/confexts` & `/var/lib/extensions` are merged in the initramfs, so the units,
   users and hostname in a confext count from the start of the boot. `/etc` stays writable, and changes are kept in
   `/var/lib/extensions.mutable/etc`. While a sysext is merged, `/usr` takes writes into memory, so
-  `dnf install --transient` works; they are gone at the next refresh or boot. [stowah](https://github.com/defrostediceman/stowah) fetches them, and does nothing
+  `dnf install --transient` works; they are gone when the sysexts are next merged again, or at the next boot. [stowah](https://github.com/defrostediceman/stowah) fetches them, and does nothing
   until there is an `/etc/stowah.toml`. If a merge fails, the machine boots with its plain `/etc`, so keep a way in that
   does not depend on a confext. Only [signed extensions](#signed-extensions) merge.
 - It adds Podman, skopeo, jq, OpenSSH, smartmontools, the QEMU guest agent and `systemd-container`.
