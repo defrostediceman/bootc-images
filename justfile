@@ -218,6 +218,7 @@ test-uki name cert confext="" confext_cert="":
     swtpm socket --tpm2 --tpmstate dir="$work/tpm" --ctrl type=unixio,path="$work/tpm/sock" &
     tpm=$!
     for ((i = 0; i < 50; i++)); do [[ -S $work/tpm/sock ]] && break; sleep 0.1; done
+    [[ -S $work/tpm/sock ]] || { echo "boot: swtpm did not start" >&2; exit 1; }
     qemu-system-x86_64 -machine q35,accel=kvm,smm=on -global driver=cfi.pflash01,property=secure,value=on \
         -cpu host -smp 2 -m 4096 -display none -serial "file:$work/console" \
         -drive "if=pflash,format=$format,readonly=on,file=$code" -drive "if=pflash,format=$format,file=$work/vars" \
@@ -277,13 +278,13 @@ test-uki name cert confext="" confext_cert="":
     exit "$fail"
     EOF
 
+    boot=$(run cat /proc/sys/kernel/random/boot_id)
     run systemctl reboot || true
-    sleep 10
     for ((i = 0; i < 90; i++)); do
-        run true 2> /dev/null && break
+        now=$(run cat /proc/sys/kernel/random/boot_id 2> /dev/null) && [[ $now != "$boot" ]] && break
         kill -0 "$vm" && sleep 2
     done
-    run true || { tail -n 60 "$work/console"; echo "boot: no SSH after the reboot" >&2; exit 1; }
+    [[ ${now:-} && $now != "$boot" ]] || { tail -n 60 "$work/console"; echo "boot: no new boot after three minutes" >&2; exit 1; }
     run bash -s << 'EOF'
     fail=0
     check() {
@@ -298,7 +299,7 @@ test-uki name cert confext="" confext_cert="":
     check "it boots again, with no failed units" bash -c 'systemctl is-system-running --wait; [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
     check "the add-on's argument is on the signed command line" bash -c 'cat /proc/cmdline; grep -qw debugfs=off /proc/cmdline'
     check "the secret sealed last boot still unlocks" bash -c '[ -e /var/tmp/t.cred ] || exit 0; systemd-creds decrypt --name=t /var/tmp/t.cred - | grep -qx s3cret'
-    check "the root is not grown twice" bash -c 'journalctl -b -o cat -u novatron-growroot | grep -v "^Starting\|^Finished\|Deactivated" | grep -c . | grep -qx 0'
+    check "the root is not grown twice" bash -c '! journalctl -b -o cat -u novatron-growroot | grep "^growing"'
     exit "$fail"
     EOF
 

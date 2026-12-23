@@ -126,7 +126,8 @@ initramfs & a command line with the composefs digest of the image, so the kernel
   Its public half is `/usr/lib/systemd/tpm2-pcr-public-key.pem`, where `systemd-creds` & `systemd-cryptenroll` look for
   it, so a secret sealed with `systemd-creds encrypt --with-key=tpm2 --tpm2-pcrs=7` binds to Secure Boot's state & to
   any UKI that key signed: it keeps unlocking across updates, & not under anything else. Re-seal secrets sealed to
-  PCR 7 alone once a machine runs a UKI signed for PCR 11.
+  PCR 7 alone once a machine runs a UKI signed for PCR 11. `novatron-provision --seal` binds to it too, as the image
+  it runs from carries the key: a new `PCR_PRIVATE_KEY` means re-sealing every secret, so keep it backed up.
 - Enrol `MOK_CERT_DER` once: `run0 mokutil --import mok.der`, reboot & approve it in MokManager.
 - Install it with `bootc install to-disk --composefs-backend`, then put shim in front of systemd-boot with the image's
   `/usr/libexec/shim-update ESP`, ESP being the new disk's boot partition, mounted: bootc installs systemd-boot alone

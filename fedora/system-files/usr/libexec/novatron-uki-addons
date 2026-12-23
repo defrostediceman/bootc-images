@@ -8,7 +8,7 @@ dir=${1:-$(bootctl --print-esp-path)}/loader/addons
 
 want=()
 if [[ -r $list ]]; then
-    while read -r name _; do
+    while read -r name _ || [[ -n $name ]]; do
         [[ -z $name || $name == \#* ]] && continue
         [[ -e $src/$name.addon.efi ]] || { echo "$list: no add-on named $name, in $src" >&2; exit 1; }
         want+=("$name")
