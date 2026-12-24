@@ -14,6 +14,7 @@ How a machine fits together, from boot to updates: [how a novatron machine works
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/cockpit:45-<arch>` | x86-64, arm64 |
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/network:45-<arch>` | x86-64, arm64 |
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/firmware:45-<arch>` | x86-64, arm64 |
+| `ghcr.io/defrostediceman/novatron/fedora/sysext/bench:45-<arch>` | x86-64, arm64 |
 
 ## Fedora
 
@@ -542,7 +543,7 @@ image = "ghcr.io/defrostediceman/novatron/fedora/sysext/cockpit:45-x86-64"
 key = "/usr/share/pki/cosign.pub"
 ```
 
-### network & firmware
+### network, firmware & bench
 
 Sysexts of Fedora packages alone, published as the cockpit sysext is. Each is a list of packages in
 `sysexts/<name>/packages`, built by [one recipe](sysexts/packages.Containerfile) that ships what the packages add to the base
@@ -554,6 +555,7 @@ sysext merges.
 |---|---|---|
 | `network` | `dnsmasq`, `hostapd`, `wpa_supplicant`, `wireguard-tools`, `iproute-tc`, `iw`, `wireless-regdb`, `tcpdump` | a router, a WireGuard tunnel, a Wi-Fi client or access point |
 | `firmware` | `linux-firmware`, `intel-gpu-firmware`, `amd-gpu-firmware`, `iwlwifi-mvm-firmware`, `realtek-firmware` | a machine on real hardware: the server image has no firmware |
+| `bench` | `android-tools`, `python3-usbsdmux` | a machine on a hardware bench: phones & boards over USB (`adb`, `fastboot`), SD cards through a USB-SD-Mux |
 
 - Their units are not enabled: a machine enables what it uses in its confext, with its configuration.
 - dnsmasq makes its user & lease folder as it starts, so it runs after a merge at runtime too. hostapd's sysconfig file is

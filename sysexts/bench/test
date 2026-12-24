@@ -1,0 +1,3 @@
+[[ $(adb version) == "Android Debug Bridge"* ]]
+[[ $(fastboot --version) == "fastboot version"* ]]
+usbsdmux --help > /dev/null

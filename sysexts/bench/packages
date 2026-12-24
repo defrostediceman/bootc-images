@@ -1,0 +1,3 @@
+# for a machine on a hardware bench: phones & boards over USB, & SD cards through a USB-SD-Mux
+android-tools
+python3-usbsdmux
