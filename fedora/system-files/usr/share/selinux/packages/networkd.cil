@@ -1,0 +1,3 @@
+; networkd keeps its state in /var/lib/systemd/network, which has a label of its own that networkd may read, but Fedora
+; does not let it through /var/lib/systemd. A WireGuard key there, named by PrivateKeyFile=, could not be read.
+(allow systemd_networkd_t init_var_lib_t (dir (getattr search)))
