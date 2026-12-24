@@ -15,6 +15,7 @@ How a machine fits together, from boot to updates: [how a novatron machine works
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/network:45-<arch>` | x86-64, arm64 |
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/firmware:45-<arch>` | x86-64, arm64 |
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/bench:45-<arch>` | x86-64, arm64 |
+| `ghcr.io/defrostediceman/novatron/fedora/sysext/hardware:45-<arch>` | x86-64, arm64 |
 
 ## Fedora
 
@@ -543,7 +544,7 @@ image = "ghcr.io/defrostediceman/novatron/fedora/sysext/cockpit:45-x86-64"
 key = "/usr/share/pki/cosign.pub"
 ```
 
-### network, firmware & bench
+### network, firmware, bench & hardware
 
 Sysexts of Fedora packages alone, published as the cockpit sysext is. Each is a list of packages in
 `sysexts/<name>/packages`, built by [one recipe](sysexts/packages.Containerfile) that ships what the packages add to the base
@@ -556,8 +557,11 @@ sysext merges.
 | `network` | `dnsmasq`, `hostapd`, `wpa_supplicant`, `wireguard-tools`, `iproute-tc`, `iw`, `wireless-regdb`, `tcpdump` | a router, a WireGuard tunnel, a Wi-Fi client or access point |
 | `firmware` | `linux-firmware`, `intel-gpu-firmware`, `amd-gpu-firmware`, `iwlwifi-mvm-firmware`, `realtek-firmware` | a machine on real hardware: the server image has no firmware |
 | `bench` | `android-tools`, `python3-usbsdmux` | a machine on a hardware bench: phones & boards over USB (`adb`, `fastboot`), SD cards through a USB-SD-Mux |
+| `hardware` | `ethtool`, `pciutils`, `dmidecode`, `irqbalance` | a machine on real hardware: its network cards & SFP modules, PCI devices, board & interrupts |
 
 - Their units are not enabled: a machine enables what it uses in its confext, with its configuration.
+  irqbalance is the exception: it needs none, & starts at boot, or with `systemctl start irqbalance` after a runtime
+  merge. A machine that doesn't want it masks it in its confext.
 - dnsmasq makes its user & lease folder as it starts, so it runs after a merge at runtime too. hostapd's sysconfig file is
   optional, so `/etc/hostapd/hostapd.conf` from a confext is enough.
 - bench's udev rules give a seat's user the devices; a machine driving them over SSH or from a service adds a group in its

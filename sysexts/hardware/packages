@@ -1,0 +1,5 @@
+# for a machine on real hardware: its network cards & SFP modules, PCI devices, board & interrupts
+dmidecode
+ethtool
+irqbalance
+pciutils

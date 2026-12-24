@@ -1,0 +1,6 @@
+[[ $(ethtool --version) == "ethtool version "* ]]
+[[ $(lspci --version) == "lspci version "* ]]
+[[ $(dmidecode --version) =~ ^[0-9] ]]
+[[ $(irqbalance --version) == "irqbalance version "* ]]
+test -s /usr/lib/systemd/system/irqbalance.service
+test -L /usr/lib/systemd/system/multi-user.target.wants/irqbalance.service
