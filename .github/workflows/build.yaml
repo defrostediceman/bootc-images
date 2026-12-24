@@ -232,6 +232,31 @@ jobs:
           RAW: ${{ steps.firmware-sysext.outputs.image }}
           CERT: ${{ steps.firmware-sysext.outputs.cert }}
         run: just packages-sysext-test firmware "$RAW" "$CERT"
+      # The bench sysext, for the built base: adb, fastboot & usbsdmux for a machine on a hardware bench
+      - id: bench
+        run: |
+          just sysext-tree bench "$RUNNER_TEMP/bench"
+          echo "version=$(< "$RUNNER_TEMP/bench/version")" >> "$GITHUB_OUTPUT"
+          certs=(fedora/system-files/usr/lib/verity.d/*.crt)
+          echo "cert=${certs[0]}" >> "$GITHUB_OUTPUT"
+      - id: bench-sysext
+        uses: defrostediceman/actions/ext@main
+        with:
+          name: bench
+          version: ${{ steps.bench.outputs.version }}
+          tree: ${{ runner.temp }}/bench/tree
+          file-contexts: ${{ runner.temp }}/bench/file_contexts
+          arch: ${{ matrix.arch == 'amd64' && 'x86-64' || 'arm64' }}
+          id: fedora
+          version-id: "45"
+          out: ${{ runner.temp }}/bench
+          key: ${{ secrets.EXT_SIGNING_KEY }}
+          cert: ${{ steps.bench.outputs.cert }}
+          test: ${{ env.CAN_SIGN_EXTENSIONS != 'true' }}
+      - env:
+          RAW: ${{ steps.bench-sysext.outputs.image }}
+          CERT: ${{ steps.bench-sysext.outputs.cert }}
+        run: just packages-sysext-test bench "$RAW" "$CERT"
       # the workstation boots, & the nvidia sysext of the base's kernel & the workstation sysext merge on it
       - if: matrix.arch == 'amd64'
         env:
@@ -308,6 +333,10 @@ jobs:
         env:
           RAW: ${{ steps.firmware-sysext.outputs.image }}
         run: just sysext-push "$RAW" "$GITHUB_SHA"
+      - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_EXTENSIONS == 'true'
+        env:
+          RAW: ${{ steps.bench-sysext.outputs.image }}
+        run: just sysext-push "$RAW" "$GITHUB_SHA"
   publish:
     needs: [lint, build]
     if: github.ref == 'refs/heads/main'
@@ -340,5 +369,6 @@ jobs:
           just sysext-publish cockpit "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just sysext-publish network "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just sysext-publish firmware "$GITHUB_SHA" "$RUNNER_TEMP/key"
+          just sysext-publish bench "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just publish fedora "$GITHUB_SHA" "$RUNNER_TEMP/key"
