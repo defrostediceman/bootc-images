@@ -274,6 +274,7 @@ jobs:
           arch: ${{ matrix.arch == 'amd64' && 'x86-64' || 'arm64' }}
           id: fedora
           version-id: "45"
+          reload-manager: "true"
           out: ${{ runner.temp }}/hardware
           key: ${{ secrets.EXT_SIGNING_KEY }}
           cert: ${{ steps.hardware.outputs.cert }}

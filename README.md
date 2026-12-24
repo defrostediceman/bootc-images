@@ -560,7 +560,8 @@ sysext merges.
 | `hardware` | `ethtool`, `pciutils`, `dmidecode`, `irqbalance` | a machine on real hardware: its network cards & SFP modules, PCI devices, board & interrupts |
 
 - Their units are not enabled: a machine enables what it uses in its confext, with its configuration.
-  irqbalance is the exception: it needs none, & starts at boot.
+  irqbalance is the exception: it needs none, & starts at boot, or with `systemctl start irqbalance` after a runtime
+  merge. A machine that doesn't want it masks it in its confext.
 - dnsmasq makes its user & lease folder as it starts, so it runs after a merge at runtime too. hostapd's sysconfig file is
   optional, so `/etc/hostapd/hostapd.conf` from a confext is enough.
 - bench's udev rules give a seat's user the devices; a machine driving them over SSH or from a service adds a group in its
