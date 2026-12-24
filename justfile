@@ -1361,9 +1361,14 @@ cockpit-sysext-test raw cert:
             grep -qE "^${p%:*} .* /usr/share/cockpit/${p#*:}\$" <<< "$packages" || fail "Cockpit does not find its ${p%:*} page: $packages"
         done
         [[ -L /usr/lib/systemd/system/sockets.target.wants/cockpit.socket ]] || fail "cockpit.socket is not enabled"
-        [[ $(swtpm_setup --tpm2 --print-profiles) == *default-v1* ]] &&
-            [[ -x /usr/bin/swtpm && -x /usr/bin/swtpm_localca && -x /usr/bin/certtool && -x /usr/libexec/virtiofsd ]] ||
-            fail "vmspawn cannot give a guest a TPM or a shared folder"
+        # as vmspawn makes a guest its TPM, with a configuration of its own & none in /etc
+        t=$(mktemp -d)
+        printf "statedir = %s\nsigningkey = %s/ca.key\nissuercert = %s/ca.pem\ncertserial = %s/serial\n" "$t" "$t" "$t" "$t" > "$t/ca.conf"
+        printf "%s\n" "--platform-manufacturer test" "--platform-version 1" "--platform-model test" > "$t/ca.options"
+        printf "create_certs_tool = %s\ncreate_certs_tool_config = %s/ca.conf\ncreate_certs_tool_options = %s/ca.options\n" /usr/bin/swtpm_localca "$t" "$t" > "$t/setup.conf"
+        out=$(swtpm_setup --tpm-state "$t" --tpm2 --pcr-banks sha256 --ecc --createek --create-ek-cert --create-platform-cert --lock-nvram --config "$t/setup.conf" 2>&1) &&
+            [[ -s $t/tpm2-00.permall ]] || fail "vmspawn cannot give a guest a TPM: $out"
+        [[ -x /usr/libexec/virtiofsd ]] || fail "vmspawn cannot give a guest a shared folder"
         grep -q "file=/usr/share/cockpit-sysext/disallowed-users onerr=fail" /usr/lib/pam.d/cockpit && grep -qx root /usr/share/cockpit-sysext/disallowed-users ||
             fail "its PAM service does not refuse root"
         echo "ok   cockpit sysext: signed, merges on any Fedora 45 kernel, its programs find their libraries, Cockpit finds every page, guests get TPMs & shared folders"
