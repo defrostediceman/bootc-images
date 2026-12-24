@@ -1119,8 +1119,8 @@ _ext-sign raw out:
     else
         echo "signing for a certificate made for this build"
         cert=$keys/cert
-        (umask 077 && openssl req -quiet -new -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=test extensions" \
-            -keyout "$keys/key" -out "$cert" 2> /dev/null)
+        (umask 077 && openssl req -new -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=test extensions" \
+            -keyout "$keys/key" -out "$cert" 2> "$keys/log") || { cat "$keys/log" >&2; exit 1; }
         key=$(< "$keys/key")
     fi
     EXT_SIGNING_KEY=$key EXT_CERT=$cert {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-sign "{{ raw }}"
