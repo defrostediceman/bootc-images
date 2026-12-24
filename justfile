@@ -1083,7 +1083,7 @@ sysext-pack name out:
     # its units start on a merge at runtime, & homebrew-setup.service makes the prefix there & then
     [[ {{ name }} != homebrew ]] || reload=1 restart=homebrew-setup.service
     # its sockets & services are there for systemctl at once
-    [[ {{ name }} != cockpit && {{ name }} != network ]] || reload=1
+    [[ {{ name }} != cockpit && {{ name }} != network && {{ name }} != hardware ]] || reload=1
     EXT_NAME={{ name }} EXT_VERSION=$v EXT_TREE="{{ out }}/tree" EXT_ARCH=$arch EXT_ID=$id EXT_VERSION_ID=45 \
         EXT_RELOAD_MANAGER=$reload EXT_RESTART_UNITS=$restart EXT_FILE_CONTEXTS="{{ out }}/file_contexts" \
         {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-build "{{ out }}"

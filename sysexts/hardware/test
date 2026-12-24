@@ -1,0 +1,5 @@
+[[ $(ethtool --version) == "ethtool version "* ]]
+[[ $(lspci --version) == "lspci version "* ]]
+[[ $(dmidecode --version) =~ ^[0-9] ]]
+[[ $(irqbalance --version) == "irqbalance version "* ]]
+systemctl cat irqbalance > /dev/null
