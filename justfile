@@ -323,8 +323,9 @@ test-uki name cert confext="" confext_cert="":
     }
     check "it boots again, with no failed units" bash -c 'systemctl is-system-running --wait; [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
     check "the add-on's argument is on the signed command line" bash -c 'cat /proc/cmdline; grep -qw debugfs=off /proc/cmdline'
-    # the stub measures microcode it takes by the add-on's file name, in UTF-16; a VM's kernel loads none
-    check "the stub took the microcode add-on, where it is turned on" bash -c 'grep -qx microcode /etc/novatron/uki-addons || exit 0; tr -d "\\0" < /sys/kernel/security/tpm0/binary_bios_measurements | grep -acF novatron-microcode.addon.efi'
+    # the stub measures microcode it takes by the add-on's file name, in UTF-16; shim logs its whole path, so not after a \
+    # backslash. A VM's kernel loads none
+    check "the stub took the microcode add-on, where it is turned on" bash -c 'grep -qx microcode /etc/novatron/uki-addons || exit 0; tr -d "\\0" < /sys/kernel/security/tpm0/binary_bios_measurements | LC_ALL=C grep -aq "[^\\]novatron-microcode[.]addon[.]efi"'
     check "the secret sealed last boot still unlocks" bash -c '[ -e /var/tmp/t.cred ] || exit 0; systemd-creds decrypt --name=t /var/tmp/t.cred - | grep -qx s3cret'
     check "the root is not grown twice" bash -c '! journalctl -b -o cat -u novatron-growroot | grep "^growing"'
     exit "$fail"

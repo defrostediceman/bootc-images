@@ -6,18 +6,19 @@ src=/usr/lib/novatron/uki-addons
 list=/etc/novatron/uki-addons
 dir=${1:-$(bootctl --print-esp-path)}/loader/addons
 
-want=()
+want=() missing=()
 if [[ -r $list ]]; then
     while read -r name _ || [[ -n $name ]]; do
         [[ -z $name || $name == \#* ]] && continue
-        [[ -e $src/$name.addon.efi ]] || { echo "$list: no add-on named $name, in $src" >&2; exit 1; }
         want+=("$name")
     done < "$list"
 fi
 
 mkdir -p "$dir"
+rm -f "$dir"/novatron-*.new # from a copy cut short
 for name in "${want[@]}"; do
     to=$dir/novatron-$name.addon.efi
+    [[ -e $src/$name.addon.efi ]] || { missing+=("$name"); continue; }
     cmp -s "$src/$name.addon.efi" "$to" && continue
     cp "$src/$name.addon.efi" "$to.new"
     sync "$to.new"
@@ -34,3 +35,4 @@ for f in "$dir"/novatron-*.addon.efi; do
     echo "turned off $name, from the next boot"
 done
 sync -f "$dir"
+(( ! ${#missing[@]} )) || { echo "$list: this image has no add-on named ${missing[*]}, in $src" >&2; exit 1; }
