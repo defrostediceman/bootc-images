@@ -613,17 +613,26 @@ test-workstation [RAW CERT]...` boots it in a VM and checks GDM, NetworkManager,
 sysext RAW is refused until its CERT is trusted, then merges: the pull requests' run gives it the nvidia & workstation
 sysexts.
 
-`just workstation-sysext` builds the workstation sysext for the built workstation, packs & signs it as `just nvidia`
-does, then merges it in a container of the workstation, which checks that it is refused without its certificate, that
-every program & library in it finds its libraries, & that Ghostty & Firefox Beta run.
-`just sysext-tree homebrew OUT` & `just sysext-pack homebrew OUT` build the homebrew sysext for the built image;
-`just homebrew-sysext-test RAW CERT` checks it in a container, & `just test-homebrew RAW CERT` boots the base, merges it
-at runtime, checks `brew update` & has stowah install `hello` with it, then boots again with it merged in the initramfs.
-`just sysext-tree cockpit OUT` & `just sysext-pack cockpit OUT` build the cockpit sysext for the built image; `just
-cockpit-sysext-test RAW CERT` checks it in a container, & `just test-cockpit RAW CERT` boots the base, merges it at
-runtime, then boots again with it merged in the initramfs & checks that Cockpit answers on 9090, logs a user in but not
-root, & that the firewall keeps 9090 shut from outside, with `cockpit-nftables`' table beside it, until a rule in
-`/etc/novatron/firewall.d` opens it.
+Each folder in `sysexts/` is a sysext, & CI builds, signs, tests & publishes every one, for amd64 & arm64. To add one of
+Fedora packages, make a folder, its name in lowercase letters:
+
+| File | |
+|---|---|
+| `packages` | the packages, one a line. Without it, a `Containerfile` of its own builds the tree, as cockpit's does |
+| `test` | a bash script, run where the sysext has merged: any command that fails fails it |
+| `ext` | optional: `reload=1` to have systemd reload as it merges at runtime, `restart="UNIT..."` to restart units then, `id=novatron-workstation` for the workstation alone |
+| `etc-left-out` | optional: the packages' files in `/etc` that aren't needed, as patterns. Any other fails the build |
+| `usr/` | optional: files of its own |
+
+`just sysext-tree NAME OUT`, `just sysext-pack NAME OUT` & `just sysext-test NAME OUT/NAME-*.raw OUT/verity.crt` do it by
+hand on the built images, or on the images `TEST_IMAGE` & `WORKSTATION_IMAGE` name, such as the published ones. The test
+merges it in a container: it must be refused without its certificate, be labelled, & find all its libraries.
+`just test-homebrew RAW CERT` & `just test-cockpit RAW CERT` boot the base too, merge theirs at runtime, then boot again with
+it merged in the initramfs: `brew update` & a formula stowah installs, & Cockpit answering on 9090, with a user let in, root
+not, & the firewall shut until a rule in `/etc/novatron/firewall.d` opens it.
+
+A pull request builds what it needs: for sysexts of Fedora packages, those alone, on the published server image; for
+documents, nothing; for anything else, everything. `main` builds everything. Its one required check is `ci`.
 
 `just nvidia` builds the nvidia sysext for the built image, packs & signs it with the
 [ext action](https://github.com/defrostediceman/actions)'s recipes (from `main`;
@@ -631,6 +640,8 @@ root, & that the firewall keeps 9090 shut from outside, with `cockpit-nftables`'
 layer of their own with no network. Pull requests sign the modules & the image with keys made for the run; `main` with the
 `publish` environment's `MOK_PRIVATE_KEY` & `MOK_CERT_DER` (base64) & `EXT_SIGNING_KEY` (PEM, for the certificate in
 `fedora/system-files/usr/lib/verity.d`), and publishes it only with those, & only if its modules are signed by `MOK_CERT_DER`.
+A version, the kernel & a hash of `sysexts/nvidia`, its recipes & the certificates, is published once, so CI takes one that is published already
+(`just nvidia-reuse`), checked against `cosign.pub`, & builds only a new one.
 
 ## License
 

@@ -1,0 +1,16 @@
+packages=$(cockpit-bridge --packages)
+for p in machined:machined nftables:nftables podman:podman storage:storaged system:systemd; do
+    grep -qE "^${p%:*} .* /usr/share/cockpit/${p#*:}\$" <<< "$packages"
+done
+[[ -L /usr/lib/systemd/system/sockets.target.wants/cockpit.socket ]]
+# its PAM service refuses root
+grep -q 'file=/usr/share/cockpit-sysext/disallowed-users onerr=fail' /usr/lib/pam.d/cockpit
+grep -qx root /usr/share/cockpit-sysext/disallowed-users
+# a TPM for a guest, as vmspawn makes it: with a configuration of its own & none in /etc
+t=$(mktemp -d)
+printf 'statedir = %s\nsigningkey = %s/ca.key\nissuercert = %s/ca.pem\ncertserial = %s/serial\n' "$t" "$t" "$t" "$t" > "$t/ca.conf"
+printf '%s\n' '--platform-manufacturer test' '--platform-version 1' '--platform-model test' > "$t/ca.options"
+printf 'create_certs_tool = /usr/bin/swtpm_localca\ncreate_certs_tool_config = %s/ca.conf\ncreate_certs_tool_options = %s/ca.options\n' "$t" "$t" > "$t/setup.conf"
+swtpm_setup --tpm-state "$t" --tpm2 --pcr-banks sha256 --ecc --createek --create-ek-cert --create-platform-cert --lock-nvram --config "$t/setup.conf"
+[[ -s $t/tpm2-00.permall ]]
+[[ -x /usr/libexec/virtiofsd ]] # & shared folders

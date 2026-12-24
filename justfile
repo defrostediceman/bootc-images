@@ -930,17 +930,49 @@ test-workstation *exts:
     done
     checks "$with_exts"
 
-# The nvidia sysext's version, for the built image: its kernel, then a hash of sysexts/nvidia/
+# The nvidia sysext's version, for the built image: its kernel, then a hash of sysexts/nvidia/, the recipes that make it &
+# the certificates of its modules & its image
 nvidia-version:
     #!/usr/bin/env bash
     set -euo pipefail
     kver=$({{ podman }} run --rm {{ TEST_IMAGE }} ls /usr/lib/modules)
     [[ $kver != *$'\n'* ]] || { echo "the image holds more than one kernel" >&2; exit 1; }
-    hash=$(cd sysexts/nvidia && find . \( -type f -o -type l \) | LC_ALL=C sort | while read -r f; do
+    hash=$({ (cd sysexts/nvidia && find . \( -type f -o -type l \) | LC_ALL=C sort | while read -r f; do
         stat -c '%n %a' "$f"
         if [[ -L $f ]]; then readlink "$f"; else cat "$f"; fi
-    done | sha256sum | cut -c1-12)
+    done); for r in nvidia-tree nvidia-pack _ext-sign; do {{ just_executable() }} --justfile {{ justfile() }} --show "$r"; done
+        cat fedora/system-files/usr/lib/verity.d/*.crt; } | sha256sum | cut -c1-12)
     echo "$kver-$hash"
+
+# Fetch the nvidia sysext already published for this kernel & these sources, if there is one, checked against cosign.pub,
+# as nvidia-pack would leave it in OUT. A version is published once, so a rebuild of it is only thrown away
+nvidia-reuse out:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # its fingerprint is in the version, so a new key makes a new version
+    [[ -z ${MOK_CERT_DER:-} || $(base64 -d <<< "$MOK_CERT_DER" | sha256sum | cut -d' ' -f1) == "$(< sysexts/nvidia/mok.sha256)" ]] ||
+        { echo "sysexts/nvidia/mok.sha256 is not the SHA-256 of MOK_CERT_DER, the module signing certificate: put the new one's there" >&2; exit 1; }
+    v=$({{ just_executable() }} --justfile {{ justfile() }} nvidia-version)
+    repo={{ sysexts }}/nvidia work=$(mktemp -d -p "${TMPDIR:-/var/tmp}")
+    trap 'rm -rf -- "${work:?}"' EXIT
+    mkdir -p "{{ out }}"
+    rm -f "{{ out }}"/nvidia-*.raw
+    # only one that isn't there is left to be built: any other failure, such as a bad signature, is a failure
+    if ! out=$(skopeo inspect --raw "docker://$repo:$v" 2>&1 > /dev/null); then
+        grep -qiE 'manifest unknown|not found' <<< "$out" || { echo "$out" >&2; exit 1; }
+        echo "nvidia $v is not published yet: to be built"
+        exit
+    fi
+    mkdir "$work/r"
+    printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$repo" > "$work/r/r.yaml"
+    jq -n --arg repo "$repo" --arg key "$PWD/cosign.pub" '{default: [{type: "reject"}], transports: {docker: {($repo):
+        [{type: "sigstoreSigned", keyPath: $key, signedIdentity: {type: "matchExact"}}]}}}' > "$work/policy.json"
+    skopeo --policy "$work/policy.json" --registries.d "$work/r" copy -q "docker://$repo:$v" "dir:$work/image"
+    layer=$(jq -er '.layers | if length == 1 then .[0].digest else error("not one layer") end' "$work/image/manifest.json")
+    mv "$work/image/${layer#sha256:}" "{{ out }}/nvidia-$v-x86-64.raw"
+    cp fedora/system-files/usr/lib/verity.d/*.crt "{{ out }}/verity.crt"
+    echo "$v" > "{{ out }}/version"
+    echo "nvidia $v is published: used as it is"
 
 # Build the nvidia sysext's tree into OUT/tree; MOK_PRIVATE_KEY & MOK_CERT_DER (base64) sign it, else a test key
 nvidia-tree out:
@@ -973,27 +1005,13 @@ nvidia-pack out:
     #!/usr/bin/env bash
     set -euo pipefail
     d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
-    v=$(< "{{ out }}/version") keys=$(mktemp -d)
-    trap 'rm -rf -- "$keys"' EXIT
+    v=$(< "{{ out }}/version")
     rm -f "{{ out }}"/nvidia-*.raw
     # named & levelled for its kernel: one per kernel sits in /var/lib/extensions, & each merges only on its own
     EXT_NAME=nvidia-${v%-*} EXT_VERSION=${v##*-} EXT_LEVEL=${v%-*} EXT_TREE="{{ out }}/tree" EXT_ARCH=x86-64 \
         EXT_ID=fedora EXT_RELOAD_MANAGER=1 \
-        {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-build "{{ out }}"
-    if [[ -n ${EXT_SIGNING_KEY:-} ]]; then
-        cert=${EXTENSION_CERT:-$(ls fedora/system-files/usr/lib/verity.d/*.crt)}
-        [[ $cert != *$'\n'* && -s $cert ]] || { echo "one certificate is needed, not: $cert" >&2; exit 1; }
-        key=$EXT_SIGNING_KEY
-    else
-        echo "signing the sysext for a certificate made for this build"
-        cert=$keys/cert
-        (umask 077 && openssl req -quiet -new -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=test extensions" \
-            -keyout "$keys/key" -out "$cert" 2> /dev/null)
-        key=$(< "$keys/key")
-    fi
-    EXT_SIGNING_KEY=$key EXT_CERT=$cert {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . \
-        ext-sign "{{ out }}/nvidia-$v-x86-64.raw"
-    cp "$cert" "{{ out }}/verity.crt"
+        env -u EXT_SIGNING_KEY {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-build "{{ out }}"
+    {{ just_executable() }} --justfile {{ justfile() }} _ext-sign "{{ out }}/nvidia-$v-x86-64.raw" "{{ out }}"
 
 # Check RAW against the built image: it mounts only as signed for CERT, is labelled, its modules are signed & built
 # for the image's kernel, & each driver choice loads its own modules
@@ -1086,131 +1104,50 @@ sysext-tree name out:
         {{ podman }} run --rm "$base" rpm -qa | LC_ALL=C sort; } |
         sha256sum | cut -c1-12 > "{{ out }}/version"
 
-# Pack OUT/tree as OUT/NAME-<version>-<arch>.raw, signed as nvidia-pack signs
-sysext-pack name out:
+# Sign RAW, an extension image, with EXT_SIGNING_KEY for the certificate the base trusts, else for one made for this build;
+# the certificate goes to OUT/verity.crt
+[private]
+_ext-sign raw out:
     #!/usr/bin/env bash
     set -euo pipefail
-    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
-    v=$(< "{{ out }}/version") keys=$(mktemp -d)
+    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions) keys=$(mktemp -d)
     trap 'rm -rf -- "$keys"' EXIT
-    case $(uname -m) in x86_64) arch=x86-64 ;; aarch64) arch=arm64 ;; *) echo "no sysext for $(uname -m)" >&2; exit 1 ;; esac
-    rm -f "{{ out }}/{{ name }}"-*.raw
-    # userspace only: it merges on any Fedora 45 base, whatever its kernel, or, for the workstation's, on the workstation
-    id=fedora reload= restart=
-    [[ {{ name }} != workstation ]] || id=novatron-workstation
-    # its units start on a merge at runtime, & homebrew-setup.service makes the prefix there & then
-    [[ {{ name }} != homebrew ]] || reload=1 restart=homebrew-setup.service
-    # its sockets & services are there for systemctl at once
-    [[ {{ name }} != cockpit && {{ name }} != network && {{ name }} != hardware ]] || reload=1
-    EXT_NAME={{ name }} EXT_VERSION=$v EXT_TREE="{{ out }}/tree" EXT_ARCH=$arch EXT_ID=$id EXT_VERSION_ID=45 \
-        EXT_RELOAD_MANAGER=$reload EXT_RESTART_UNITS=$restart EXT_FILE_CONTEXTS="{{ out }}/file_contexts" \
-        {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-build "{{ out }}"
     if [[ -n ${EXT_SIGNING_KEY:-} ]]; then
         cert=${EXTENSION_CERT:-$(ls fedora/system-files/usr/lib/verity.d/*.crt)}
         [[ $cert != *$'\n'* && -s $cert ]] || { echo "one certificate is needed, not: $cert" >&2; exit 1; }
         key=$EXT_SIGNING_KEY
     else
-        echo "signing the sysext for a certificate made for this build"
+        echo "signing for a certificate made for this build"
         cert=$keys/cert
         (umask 077 && openssl req -quiet -new -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=test extensions" \
             -keyout "$keys/key" -out "$cert" 2> /dev/null)
         key=$(< "$keys/key")
     fi
-    EXT_SIGNING_KEY=$key EXT_CERT=$cert {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . \
-        ext-sign "{{ out }}/{{ name }}-$v-$arch.raw"
+    EXT_SIGNING_KEY=$key EXT_CERT=$cert {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-sign "{{ raw }}"
     cp "$cert" "{{ out }}/verity.crt"
 
-# Check RAW on the built workstation: it merges only once CERT is trusted, on any Fedora 45 kernel, & what it holds runs;
-# & that the plain base refuses it
-workstation-sysext-test raw cert:
+# Pack OUT/tree as OUT/NAME-<version>-<arch>.raw, signed by _ext-sign
+sysext-pack name out:
     #!/usr/bin/env bash
     set -euo pipefail
-    raw=$(realpath -e -- "{{ raw }}") cert=$(realpath -e -- "{{ cert }}")
-    {{ podman }} run --rm --privileged --security-opt label=disable --tmpfs /run -v /dev:/dev -v "$raw:/ext.raw:ro" \
-        -v "$cert:/verity.crt:ro" {{ WORKSTATION_IMAGE }} bash -euo pipefail -c '
-        fail() { echo "FAIL $*" >&2; exit 1; }
-        # systemd-sysext mounts in a namespace of its own, & its /usr must reach this one
-        mount --make-rshared /
-        # only the certificate it is signed for is trusted: hide those the image ships, such as the real one
-        for d in /usr/lib/verity.d /etc/verity.d; do [[ ! -d $d ]] || mount -t tmpfs none "$d"; done
-        rel=/usr/lib/extension-release.d/extension-release.workstation
-        mkdir -p /run/extensions
-        ln -s /ext.raw /run/extensions/workstation.raw
-        systemd-sysext merge > /dev/null 2>&1 || true
-        [[ ! -e $rel ]] || fail "it merges with no certificate trusted"
-        install -D -m 0644 /verity.crt /run/verity.d/test.crt
-        systemd-sysext refresh
-        [[ -e $rel ]] || fail "it does not merge once its certificate is trusted"
-        mnt=$(mktemp -d)
-        systemd-dissect --image-policy=root=signed+absent:usr=signed+absent --mount --read-only /ext.raw "$mnt"
-        bad=$(find "$mnt" -printf "%Z %P\n" | grep -m1 -E "^\?|:unlabeled_t:" || true)
-        systemd-dissect --umount "$mnt"
-        [[ -z $bad ]] || fail "unlabelled: $bad"
-        grep -qx ID=novatron-workstation "$rel" && grep -qx VERSION_ID=45 "$rel" && ! grep -q ^SYSEXT_LEVEL= "$rel" ||
-            fail "it is not for the workstation of every Fedora 45 kernel: $(tr "\n" " " < "$rel")"
-        missing=$(systemd-dissect --image-policy="*" --list /ext.raw | sed "s|^/||" | grep -E "^(usr|opt)/" | while read -r f; do
-            [[ -f /$f && ! -L /$f && $(head -c4 "/$f" | od -An -c | tr -d " ") == 177ELF ]] || continue
-            # a program'"'"'s own libraries, in its directory under /usr/lib, are found there
-            app=$(sed -nE "s|^(usr/lib(64)?/[^/]+)/.+|/\1|p" <<< "$f")
-            LD_LIBRARY_PATH=$app ldd "/$f" 2> /dev/null | sed -n "s|^\t*\(.*\) => not found|/$f: \1|p"
-        done)
-        [[ -z $missing ]] || fail "libraries not found: $missing"
-        [[ $(ghostty --version | head -1) == Ghostty\ * ]] || fail "ghostty does not run"
-        [[ $(firefox-beta --version) =~ ^Mozilla\ Firefox\ [0-9.]+b[0-9]+$ ]] || fail "firefox-beta does not run, or is no beta"
-        env=$(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)
-        schemas=$(sed -n "s/^GSETTINGS_SCHEMA_DIR=//p" <<< "$env")
-        [[ $schemas == /usr/share/workstation-sysext/glib-2.0/schemas* ]] || fail "sessions do not get its GSettings schemas"
-        XDG_DATA_DIRS=/none GSETTINGS_SCHEMA_DIR=$schemas gsettings list-keys org.gnome.nautilus.preferences > /dev/null ||
-            fail "Nautilus has no schemas"
-        echo "ok   workstation sysext: signed, labelled, merges on the workstation of any Fedora 45 kernel, its programs find their libraries & run"
-    '
-    # & not on the plain base, though its certificate is trusted
-    {{ podman }} run --rm --privileged --security-opt label=disable --tmpfs /run -v /dev:/dev -v "$raw:/ext.raw:ro" \
-        -v "$cert:/verity.crt:ro" {{ TEST_IMAGE }} bash -euo pipefail -c '
-        mount --make-rshared /
-        mkdir -p /run/extensions
-        ln -s /ext.raw /run/extensions/workstation.raw
-        install -D -m 0644 /verity.crt /run/verity.d/test.crt
-        out=$(systemd-sysext merge --no-reload 2>&1 || true)
-        if [[ -e /usr/lib/extension-release.d/extension-release.workstation ]]; then echo "FAIL it merges on the plain base" >&2; exit 1; fi
-        grep -qE "incompatible|No extensions found" <<< "$out" || { echo "FAIL not refused as incompatible: $out" >&2; exit 1; }
-        echo "ok   workstation sysext: refused on the plain base"
-    '
+    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
+    v=$(< "{{ out }}/version")
+    case $(uname -m) in x86_64) arch=x86-64 ;; aarch64) arch=arm64 ;; *) echo "no sysext for $(uname -m)" >&2; exit 1 ;; esac
+    rm -f "{{ out }}/{{ name }}"-*.raw
+    # userspace only: it merges on any Fedora 45 base, whatever its kernel. sysexts/NAME/ext can change id, the image it is
+    # for, & set reload=1 & restart=UNITS, what systemd does as it merges at runtime
+    id=fedora reload= restart=
+    [[ ! -e sysexts/{{ name }}/ext ]] || . "sysexts/{{ name }}/ext"
+    EXT_NAME={{ name }} EXT_VERSION=$v EXT_TREE="{{ out }}/tree" EXT_ARCH=$arch EXT_ID=$id EXT_VERSION_ID=45 \
+        EXT_RELOAD_MANAGER=$reload EXT_RESTART_UNITS=$restart EXT_FILE_CONTEXTS="{{ out }}/file_contexts" \
+        env -u EXT_SIGNING_KEY {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-build "{{ out }}"
+    {{ just_executable() }} --justfile {{ justfile() }} _ext-sign "{{ out }}/{{ name }}-$v-$arch.raw" "{{ out }}"
 
 # Build, pack & check the workstation sysext for the built workstation into OUT
 workstation-sysext out="output/workstation":
     {{ just_executable() }} --justfile {{ justfile() }} sysext-tree workstation "{{ out }}"
     {{ just_executable() }} --justfile {{ justfile() }} sysext-pack workstation "{{ out }}"
-    {{ just_executable() }} --justfile {{ justfile() }} workstation-sysext-test "{{ out }}"/workstation-*.raw "{{ out }}/verity.crt"
-
-# Check RAW on the built image, in a container: it merges only once CERT is trusted, on any Fedora 45 kernel, its git
-# & tar run, & its Homebrew is the pinned one
-homebrew-sysext-test raw cert:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    raw=$(realpath -e -- "{{ raw }}") cert=$(realpath -e -- "{{ cert }}")
-    commit=$(sed -n 's/^ARG BREW_COMMIT=//p' sysexts/homebrew/Containerfile)
-    {{ podman }} run --rm --privileged --security-opt label=disable --tmpfs /run -v /dev:/dev -v "$raw:/ext.raw:ro" \
-        -v "$cert:/verity.crt:ro" -e COMMIT="$commit" {{ TEST_IMAGE }} bash -euo pipefail -c '
-        fail() { echo "FAIL $*" >&2; exit 1; }
-        mount --make-rshared /
-        for d in /usr/lib/verity.d /etc/verity.d; do [[ ! -d $d ]] || mount -t tmpfs none "$d"; done
-        rel=/usr/lib/extension-release.d/extension-release.homebrew
-        mkdir -p /run/extensions
-        ln -s /ext.raw /run/extensions/homebrew.raw
-        systemd-sysext merge --no-reload > /dev/null 2>&1 || true
-        [[ ! -e $rel ]] || fail "it merges with no certificate trusted"
-        install -D -m 0644 /verity.crt /run/verity.d/test.crt
-        # no manager to reload in a container
-        systemd-sysext refresh --no-reload
-        [[ -e $rel ]] || fail "it does not merge once its certificate is trusted"
-        grep -qx ID=fedora "$rel" && grep -qx VERSION_ID=45 "$rel" && ! grep -q ^SYSEXT_LEVEL= "$rel" ||
-            fail "it is not for every Fedora 45 kernel: $(tr "\n" " " < "$rel")"
-        git --version && tar --version | head -1 || fail "git or tar does not run"
-        [[ $(git -C /usr/share/homebrew/brew.git rev-parse stable) == "$COMMIT" ]] || fail "its Homebrew is not $COMMIT"
-        git clone -q --branch stable file:///usr/share/homebrew/brew.git /tmp/brew || fail "its Homebrew does not clone"
-        echo "ok   homebrew sysext: signed, merges on any Fedora 45 kernel, git & tar run, Homebrew $COMMIT clones"
-    '
+    {{ just_executable() }} --justfile {{ justfile() }} sysext-test workstation "{{ out }}"/workstation-*.raw "{{ out }}/verity.crt"
 
 # Install the built image, trusting CERT, to a disk & boot it in a VM. Put RAW, the homebrew sysext, in /var/lib/extensions
 # & check over SSH that it merges at runtime, with Homebrew in place before the refresh returns, that brew updates &
@@ -1331,60 +1268,26 @@ test-homebrew raw cert:
     up
     checks "$at_boot"
 
-# Check RAW on the built image, in a container: it merges only once CERT is trusted, on any Fedora 45 kernel, its
-# programs find their libraries, & Cockpit finds its pages, the machined & nftables ones too
-cockpit-sysext-test raw cert:
+# Check RAW, the sysext NAME, on its built base, in a container: it merges only once CERT is trusted, on any Fedora 45
+# kernel, it is labelled, its programs find their libraries, & sysexts/NAME/test passes. One for the workstation is
+# refused by the plain base
+sysext-test name raw cert:
     #!/usr/bin/env bash
     set -euo pipefail
-    raw=$(realpath -e -- "{{ raw }}") cert=$(realpath -e -- "{{ cert }}")
-    {{ podman }} run --rm --privileged --security-opt label=disable --tmpfs /run -v /dev:/dev -v "$raw:/ext.raw:ro" \
-        -v "$cert:/verity.crt:ro" {{ TEST_IMAGE }} bash -euo pipefail -c '
+    raw=$(realpath -e -- "{{ raw }}") cert=$(realpath -e -- "{{ cert }}") dir=$(realpath -e -- "sysexts/{{ name }}")
+    [[ -s $dir/test ]] || { echo "sysexts/{{ name }} has no test" >&2; exit 1; }
+    id=fedora reload= restart=
+    [[ ! -e $dir/ext ]] || . "$dir/ext"
+    base=$({{ just_executable() }} --justfile {{ justfile() }} _sysext-base "{{ name }}")
+    inside() {
+        {{ podman }} run --rm --privileged --security-opt label=disable --tmpfs /run -v /dev:/dev -v "$raw:/ext.raw:ro" \
+            -v "$cert:/verity.crt:ro" -v "$dir:/sysext:ro" -e NAME={{ name }} -e ID="$id" "$1" bash -euo pipefail -c "$2"
+    }
+    inside "$base" '
         fail() { echo "FAIL $*" >&2; exit 1; }
+        # systemd-sysext mounts in a namespace of its own, & its /usr must reach this one
         mount --make-rshared /
-        for d in /usr/lib/verity.d /etc/verity.d; do [[ ! -d $d ]] || mount -t tmpfs none "$d"; done
-        rel=/usr/lib/extension-release.d/extension-release.cockpit
-        mkdir -p /run/extensions
-        ln -s /ext.raw /run/extensions/cockpit.raw
-        systemd-sysext merge --no-reload > /dev/null 2>&1 || true
-        [[ ! -e $rel ]] || fail "it merges with no certificate trusted"
-        install -D -m 0644 /verity.crt /run/verity.d/test.crt
-        systemd-sysext refresh --no-reload
-        [[ -e $rel ]] || fail "it does not merge once its certificate is trusted"
-        grep -qx ID=fedora "$rel" && grep -qx VERSION_ID=45 "$rel" && ! grep -q ^SYSEXT_LEVEL= "$rel" ||
-            fail "it is not for every Fedora 45 kernel: $(tr "\n" " " < "$rel")"
-        missing=$(systemd-dissect --image-policy="*" --list /ext.raw | sed "s|^/||" | grep "^usr/" | while read -r f; do
-            [[ -f /$f && ! -L /$f && $(head -c4 "/$f" | od -An -c | tr -d " ") == 177ELF ]] || continue
-            ldd "/$f" 2> /dev/null | sed -n "s|^\t*\(.*\) => not found|/$f: \1|p"
-        done)
-        [[ -z $missing ]] || fail "libraries not found: $missing"
-        packages=$(cockpit-bridge --packages)
-        for p in machined:machined nftables:nftables podman:podman storage:storaged system:systemd; do
-            grep -qE "^${p%:*} .* /usr/share/cockpit/${p#*:}\$" <<< "$packages" || fail "Cockpit does not find its ${p%:*} page: $packages"
-        done
-        [[ -L /usr/lib/systemd/system/sockets.target.wants/cockpit.socket ]] || fail "cockpit.socket is not enabled"
-        # as vmspawn makes a guest its TPM, with a configuration of its own & none in /etc
-        t=$(mktemp -d)
-        printf "statedir = %s\nsigningkey = %s/ca.key\nissuercert = %s/ca.pem\ncertserial = %s/serial\n" "$t" "$t" "$t" "$t" > "$t/ca.conf"
-        printf "%s\n" "--platform-manufacturer test" "--platform-version 1" "--platform-model test" > "$t/ca.options"
-        printf "create_certs_tool = %s\ncreate_certs_tool_config = %s/ca.conf\ncreate_certs_tool_options = %s/ca.options\n" /usr/bin/swtpm_localca "$t" "$t" > "$t/setup.conf"
-        out=$(swtpm_setup --tpm-state "$t" --tpm2 --pcr-banks sha256 --ecc --createek --create-ek-cert --create-platform-cert --lock-nvram --config "$t/setup.conf" 2>&1) &&
-            [[ -s $t/tpm2-00.permall ]] || fail "vmspawn cannot give a guest a TPM: $out"
-        [[ -x /usr/libexec/virtiofsd ]] || fail "vmspawn cannot give a guest a shared folder"
-        grep -q "file=/usr/share/cockpit-sysext/disallowed-users onerr=fail" /usr/lib/pam.d/cockpit && grep -qx root /usr/share/cockpit-sysext/disallowed-users ||
-            fail "its PAM service does not refuse root"
-        echo "ok   cockpit sysext: signed, merges on any Fedora 45 kernel, its programs find their libraries, Cockpit finds every page, guests get TPMs & shared folders"
-    '
-
-# Check RAW, the sysext of Fedora packages NAME, on the built image, in a container: it merges only once CERT is trusted,
-# on any Fedora 45 kernel, its programs find their libraries, & sysexts/NAME/test passes
-packages-sysext-test name raw cert:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    raw=$(realpath -e -- "{{ raw }}") cert=$(realpath -e -- "{{ cert }}") t=$(realpath -e -- "sysexts/{{ name }}/test")
-    {{ podman }} run --rm --privileged --security-opt label=disable --tmpfs /run -v /dev:/dev -v "$raw:/ext.raw:ro" \
-        -v "$cert:/verity.crt:ro" -v "$t:/test:ro" -e NAME={{ name }} {{ TEST_IMAGE }} bash -euo pipefail -c '
-        fail() { echo "FAIL $*" >&2; exit 1; }
-        mount --make-rshared /
+        # only the certificate it is signed for is trusted: hide those the image ships, such as the real one
         for d in /usr/lib/verity.d /etc/verity.d; do [[ ! -d $d ]] || mount -t tmpfs none "$d"; done
         rel=/usr/lib/extension-release.d/extension-release.$NAME
         mkdir -p /run/extensions
@@ -1392,18 +1295,101 @@ packages-sysext-test name raw cert:
         systemd-sysext merge --no-reload > /dev/null 2>&1 || true
         [[ ! -e $rel ]] || fail "it merges with no certificate trusted"
         install -D -m 0644 /verity.crt /run/verity.d/test.crt
+        # no manager to reload in a container
         systemd-sysext refresh --no-reload
         [[ -e $rel ]] || fail "it does not merge once its certificate is trusted"
-        grep -qx ID=fedora "$rel" && grep -qx VERSION_ID=45 "$rel" && ! grep -q ^SYSEXT_LEVEL= "$rel" ||
-            fail "it is not for every Fedora 45 kernel: $(tr "\n" " " < "$rel")"
-        missing=$(systemd-dissect --image-policy="*" --list /ext.raw | sed "s|^/||" | grep "^usr/" | while read -r f; do
+        grep -qx "ID=$ID" "$rel" && grep -qx VERSION_ID=45 "$rel" && ! grep -q ^SYSEXT_LEVEL= "$rel" ||
+            fail "it is not for every Fedora 45 kernel of $ID: $(tr "\n" " " < "$rel")"
+        mnt=$(mktemp -d)
+        systemd-dissect --image-policy=root=signed+absent:usr=signed+absent --mount --read-only /ext.raw "$mnt"
+        bad=$(find "$mnt" -printf "%Z %P\n" | grep -m1 -E "^\?|:unlabeled_t:" || true)
+        systemd-dissect --umount "$mnt"
+        [[ -z $bad ]] || fail "unlabelled: $bad"
+        missing=$(systemd-dissect --image-policy="*" --list /ext.raw | sed "s|^/||" | grep -E "^(usr|opt)/" | while read -r f; do
             [[ -f /$f && ! -L /$f && $(head -c4 "/$f" | od -An -c | tr -d " ") == 177ELF ]] || continue
-            ldd "/$f" 2> /dev/null | sed -n "s|^\t*\(.*\) => not found|/$f: \1|p"
+            # a program'"'"'s own libraries, in its directory under /usr/lib, are found there
+            app=$(sed -nE "s|^(usr/lib(64)?/[^/]+)/.+|/\1|p" <<< "$f")
+            LD_LIBRARY_PATH=$app ldd "/$f" 2> /dev/null | sed -n "s|^\t*\(.*\) => not found|/$f: \1|p"
         done)
         [[ -z $missing ]] || fail "libraries not found: $missing"
-        bash -euo pipefail -x /test || fail "sysexts/$NAME/test"
-        echo "ok   $NAME sysext: signed, merges on any Fedora 45 kernel, its programs find their libraries & run"
+        bash -euo pipefail -x /sysext/test > /tmp/out 2>&1 || { cat /tmp/out; fail "sysexts/$NAME/test"; }
+        echo "ok   $NAME sysext: signed, labelled, merges on any Fedora 45 kernel, its programs find their libraries & its test passes"
     '
+    [[ $id != fedora ]] || exit 0
+    inside {{ TEST_IMAGE }} '
+        mount --make-rshared /
+        mkdir -p /run/extensions
+        ln -s /ext.raw "/run/extensions/$NAME.raw"
+        install -D -m 0644 /verity.crt /run/verity.d/test.crt
+        out=$(systemd-sysext merge --no-reload 2>&1 || true)
+        if [[ -e /usr/lib/extension-release.d/extension-release.$NAME ]]; then echo "FAIL it merges on the plain base" >&2; exit 1; fi
+        grep -qE "incompatible|No extensions found" <<< "$out" || { echo "FAIL not refused as incompatible: $out" >&2; exit 1; }
+        echo "ok   $NAME sysext: refused on the plain base"
+    '
+
+# The sysexts of sysexts/, but nvidia, which is made for one kernel; SYSEXTS names fewer
+sysext-names:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    names=(${SYSEXTS:-})
+    (( ${#names[@]} )) || for d in sysexts/*/; do n=${d#sysexts/} n=${n%/}; [[ $n == nvidia ]] || names+=("$n"); done
+    # it names a repository & a file too, which are read back
+    for n in "${names[@]}"; do [[ $n =~ ^[a-z]+$ ]] || { echo "a sysext's name is lowercase letters only: $n" >&2; exit 1; }; done
+    printf '%s\n' "${names[@]}"
+
+# All of them, for CI: their trees into OUT/NAME, at once, with no key in reach of what the packages run
+sysexts-trees out:
+    @{{ just_executable() }} --justfile {{ justfile() }} _each "{{ out }}" sysext-tree
+
+# then packed & signed, one by one
+sysexts-pack out:
+    @names=$({{ just_executable() }} --justfile {{ justfile() }} sysext-names); for n in $names; do {{ just_executable() }} --justfile {{ justfile() }} sysext-pack "$n" "{{ out }}/$n"; done
+
+# then checked
+sysexts-test out:
+    @{{ just_executable() }} --justfile {{ justfile() }} _each "{{ out }}" _sysext-test-in
+
+[private]
+_sysext-test-in name out:
+    @{{ just_executable() }} --justfile {{ justfile() }} sysext-test "{{ name }}" "{{ out }}/{{ name }}"-*.raw "{{ out }}/verity.crt"
+
+# RECIPE NAME OUT/NAME for each sysext, three at a time, each one's output together & the failures last
+[private]
+_each out recipe:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    logs=$(mktemp -d)
+    trap 'rm -rf -- "$logs"' EXIT
+    list=$({{ just_executable() }} --justfile {{ justfile() }} sysext-names)
+    mapfile -t names <<< "$list"
+    printf '%s\n' "${names[@]}" | xargs -P 3 -I{} bash -c 'mkdir -p "$2/{}"; "$0" --justfile "$1" "$3" "{}" "$2/{}" > "$4/{}" 2>&1 && touch "$4/{}.ok"' \
+        {{ just_executable() }} {{ justfile() }} "{{ out }}" {{ recipe }} "$logs" || true
+    failed=()
+    for n in "${names[@]}"; do
+        echo "::group::{{ recipe }} $n"; cat "$logs/$n"; echo "::endgroup::"
+        [[ -e $logs/$n.ok ]] || failed+=("$n")
+    done
+    for n in "${failed[@]}"; do echo "::error::{{ recipe }} $n failed:"; tail -n 15 "$logs/$n"; done
+    (( ! ${#failed[@]} ))
+
+# What a change to the files on stdin needs built: `full`, or the sysexts of Fedora packages it touches, which the published
+# server image can test, or nothing for documents
+scope:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    names=()
+    while read -r f; do
+        case $f in
+            README.md | docs/* | LICENSE | renovate.json) ;;
+            sysexts/packages.Containerfile) for p in sysexts/*/packages; do n=${p%/packages}; names+=("${n##*/}"); done ;;
+            sysexts/*/*)
+                n=${f#sysexts/} n=${n%%/*}
+                [[ -e sysexts/$n/packages ]] || { echo full; exit; }
+                names+=("$n") ;;
+            *) echo full; exit ;;
+        esac
+    done
+    (( ! ${#names[@]} )) || printf '%s\n' "${names[@]}" | sort -u | xargs
 
 # Install the built image, trusting CERT, to a disk & boot it in a VM. Put RAW, the cockpit sysext, in /var/lib/extensions
 # & check over SSH that it merges at runtime & Cockpit answers; then that it merges at boot, Cockpit listens from the
@@ -1700,6 +1686,14 @@ sysext-push raw commit:
     {{ podman }} artifact rm "$artifact" 2> /dev/null || true
     {{ podman }} artifact add "$artifact" "{{ raw }}"
     {{ podman }} artifact push "$artifact"
+
+# Push all of them, from OUT/NAME, as sysext-push does
+sysexts-push out commit:
+    @names=$({{ just_executable() }} --justfile {{ justfile() }} sysext-names); for n in $names; do {{ just_executable() }} --justfile {{ justfile() }} sysext-push "{{ out }}/$n/$n"-*.raw "{{ commit }}"; done
+
+# Sign & tag all of a commit's, as sysext-publish does
+sysexts-publish commit key:
+    @names=$({{ just_executable() }} --justfile {{ justfile() }} sysext-names); for n in $names; do {{ just_executable() }} --justfile {{ justfile() }} sysext-publish "$n" "{{ commit }}" "{{ key }}"; done
 
 # Sign a commit's sysexts NAME with KEY, then tag each with its version & move 45 to it, by architecture:
 # VERSION-ARCH & 45-ARCH
