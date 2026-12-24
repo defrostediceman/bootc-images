@@ -1,0 +1,5 @@
+compgen -G '/usr/lib/firmware/i915/*' > /dev/null
+compgen -G '/usr/lib/firmware/iwlwifi-*' > /dev/null
+compgen -G '/usr/lib/firmware/rtw88/*' > /dev/null
+compgen -G '/usr/lib/firmware/rtl_nic/*' > /dev/null
+compgen -G '/usr/lib/firmware/amdgpu/*' > /dev/null

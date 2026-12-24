@@ -181,6 +181,57 @@ jobs:
           RAW: ${{ steps.cockpit-sysext.outputs.image }}
           CERT: ${{ steps.cockpit-sysext.outputs.cert }}
         run: just test-cockpit "$RAW" "$CERT"
+      # The network sysext, for the built base: a router's & Wi-Fi tools: dnsmasq, hostapd, wpa_supplicant, WireGuard, tc, iw & tcpdump
+      - id: network
+        run: |
+          just sysext-tree network "$RUNNER_TEMP/network"
+          echo "version=$(< "$RUNNER_TEMP/network/version")" >> "$GITHUB_OUTPUT"
+          certs=(fedora/system-files/usr/lib/verity.d/*.crt)
+          echo "cert=${certs[0]}" >> "$GITHUB_OUTPUT"
+      - id: network-sysext
+        uses: defrostediceman/actions/ext@main
+        with:
+          name: network
+          version: ${{ steps.network.outputs.version }}
+          tree: ${{ runner.temp }}/network/tree
+          file-contexts: ${{ runner.temp }}/network/file_contexts
+          arch: ${{ matrix.arch == 'amd64' && 'x86-64' || 'arm64' }}
+          id: fedora
+          version-id: "45"
+          reload-manager: "true"
+          out: ${{ runner.temp }}/network
+          key: ${{ secrets.EXT_SIGNING_KEY }}
+          cert: ${{ steps.network.outputs.cert }}
+          test: ${{ env.CAN_SIGN_EXTENSIONS != 'true' }}
+      - env:
+          RAW: ${{ steps.network-sysext.outputs.image }}
+          CERT: ${{ steps.network-sysext.outputs.cert }}
+        run: just packages-sysext-test network "$RAW" "$CERT"
+      # The firmware sysext, for the built base: the firmware a machine on real hardware needs, which the server image leaves out
+      - id: firmware
+        run: |
+          just sysext-tree firmware "$RUNNER_TEMP/firmware"
+          echo "version=$(< "$RUNNER_TEMP/firmware/version")" >> "$GITHUB_OUTPUT"
+          certs=(fedora/system-files/usr/lib/verity.d/*.crt)
+          echo "cert=${certs[0]}" >> "$GITHUB_OUTPUT"
+      - id: firmware-sysext
+        uses: defrostediceman/actions/ext@main
+        with:
+          name: firmware
+          version: ${{ steps.firmware.outputs.version }}
+          tree: ${{ runner.temp }}/firmware/tree
+          file-contexts: ${{ runner.temp }}/firmware/file_contexts
+          arch: ${{ matrix.arch == 'amd64' && 'x86-64' || 'arm64' }}
+          id: fedora
+          version-id: "45"
+          out: ${{ runner.temp }}/firmware
+          key: ${{ secrets.EXT_SIGNING_KEY }}
+          cert: ${{ steps.firmware.outputs.cert }}
+          test: ${{ env.CAN_SIGN_EXTENSIONS != 'true' }}
+      - env:
+          RAW: ${{ steps.firmware-sysext.outputs.image }}
+          CERT: ${{ steps.firmware-sysext.outputs.cert }}
+        run: just packages-sysext-test firmware "$RAW" "$CERT"
       # the workstation boots, & the nvidia sysext of the base's kernel & the workstation sysext merge on it
       - if: matrix.arch == 'amd64'
         env:
@@ -249,6 +300,14 @@ jobs:
         env:
           RAW: ${{ steps.cockpit-sysext.outputs.image }}
         run: just sysext-push "$RAW" "$GITHUB_SHA"
+      - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_EXTENSIONS == 'true'
+        env:
+          RAW: ${{ steps.network-sysext.outputs.image }}
+        run: just sysext-push "$RAW" "$GITHUB_SHA"
+      - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_EXTENSIONS == 'true'
+        env:
+          RAW: ${{ steps.firmware-sysext.outputs.image }}
+        run: just sysext-push "$RAW" "$GITHUB_SHA"
   publish:
     needs: [lint, build]
     if: github.ref == 'refs/heads/main'
@@ -279,5 +338,7 @@ jobs:
           just sysext-publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just sysext-publish homebrew "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just sysext-publish cockpit "$GITHUB_SHA" "$RUNNER_TEMP/key"
+          just sysext-publish network "$GITHUB_SHA" "$RUNNER_TEMP/key"
+          just sysext-publish firmware "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just publish fedora "$GITHUB_SHA" "$RUNNER_TEMP/key"

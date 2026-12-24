@@ -1051,14 +1051,16 @@ sysext-tree name out:
     trap '{{ podman }} run --rm -v "$built:/b" --security-opt label=disable quay.io/fedora/fedora:45 rm -rf /b/usr /b/packages; rmdir -- "$built"' EXIT
     rm -rf -- "{{ out }}/tree"
     mkdir -p "{{ out }}/tree"
-    {{ podman }} build --pull=newer --build-arg BASE="$base" --output type=local,dest="$built" \
-        -f "sysexts/{{ name }}/Containerfile" .
+    # a sysext of Fedora packages alone is a list of them, built by the shared recipe
+    if [[ -e sysexts/{{ name }}/packages ]]; then file=sysexts/packages.Containerfile; else file=sysexts/{{ name }}/Containerfile; fi
+    {{ podman }} build --pull=newer --build-arg BASE="$base" --build-arg NAME="{{ name }}" --output type=local,dest="$built" \
+        -f "$file" .
     # through tar, so the tree is the caller's, as the packer reads it
     {{ podman }} run --rm -v "$built:/b:ro" --security-opt label=disable quay.io/fedora/fedora:45 tar -C /b -c usr | tar -x -C "{{ out }}/tree"
-    src=$(cd "sysexts/{{ name }}" && find . \( -type f -o -type l \) | LC_ALL=C sort | while read -r f; do
+    src=$({ (cd "sysexts/{{ name }}" && find . \( -type f -o -type l \) | LC_ALL=C sort | while read -r f; do
         stat -c '%n %a' "$f"
         if [[ -L $f ]]; then readlink "$f"; else cat "$f"; fi
-    done | sha256sum)
+    done); [[ ! -e sysexts/{{ name }}/packages ]] || cat sysexts/packages.Containerfile; } | sha256sum)
     # the base's SELinux file contexts label it, with any module the base carries for it (cockpit's, say)
     {{ podman }} run --rm "$base" cat /etc/selinux/targeted/contexts/files/file_contexts > "{{ out }}/file_contexts"
     # its base's packages too: one built on another base is another version
@@ -1081,7 +1083,7 @@ sysext-pack name out:
     # its units start on a merge at runtime, & homebrew-setup.service makes the prefix there & then
     [[ {{ name }} != homebrew ]] || reload=1 restart=homebrew-setup.service
     # its sockets & services are there for systemctl at once
-    [[ {{ name }} != cockpit ]] || reload=1
+    [[ {{ name }} != cockpit && {{ name }} != network ]] || reload=1
     EXT_NAME={{ name }} EXT_VERSION=$v EXT_TREE="{{ out }}/tree" EXT_ARCH=$arch EXT_ID=$id EXT_VERSION_ID=45 \
         EXT_RELOAD_MANAGER=$reload EXT_RESTART_UNITS=$restart EXT_FILE_CONTEXTS="{{ out }}/file_contexts" \
         {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-build "{{ out }}"
@@ -1345,6 +1347,36 @@ cockpit-sysext-test raw cert:
         grep -q "file=/usr/share/cockpit-sysext/disallowed-users onerr=fail" /usr/lib/pam.d/cockpit && grep -qx root /usr/share/cockpit-sysext/disallowed-users ||
             fail "its PAM service does not refuse root"
         echo "ok   cockpit sysext: signed, merges on any Fedora 45 kernel, its programs find their libraries, Cockpit finds every page"
+    '
+
+# Check RAW, the sysext of Fedora packages NAME, on the built image, in a container: it merges only once CERT is trusted,
+# on any Fedora 45 kernel, its programs find their libraries, & sysexts/NAME/test passes
+packages-sysext-test name raw cert:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    raw=$(realpath -e -- "{{ raw }}") cert=$(realpath -e -- "{{ cert }}") t=$(realpath -e -- "sysexts/{{ name }}/test")
+    {{ podman }} run --rm --privileged --security-opt label=disable --tmpfs /run -v /dev:/dev -v "$raw:/ext.raw:ro" \
+        -v "$cert:/verity.crt:ro" -v "$t:/test:ro" -e NAME={{ name }} {{ TEST_IMAGE }} bash -euo pipefail -c '
+        fail() { echo "FAIL $*" >&2; exit 1; }
+        mount --make-rshared /
+        for d in /usr/lib/verity.d /etc/verity.d; do [[ ! -d $d ]] || mount -t tmpfs none "$d"; done
+        rel=/usr/lib/extension-release.d/extension-release.$NAME
+        mkdir -p /run/extensions
+        ln -s /ext.raw "/run/extensions/$NAME.raw"
+        systemd-sysext merge --no-reload > /dev/null 2>&1 || true
+        [[ ! -e $rel ]] || fail "it merges with no certificate trusted"
+        install -D -m 0644 /verity.crt /run/verity.d/test.crt
+        systemd-sysext refresh --no-reload
+        [[ -e $rel ]] || fail "it does not merge once its certificate is trusted"
+        grep -qx ID=fedora "$rel" && grep -qx VERSION_ID=45 "$rel" && ! grep -q ^SYSEXT_LEVEL= "$rel" ||
+            fail "it is not for every Fedora 45 kernel: $(tr "\n" " " < "$rel")"
+        missing=$(systemd-dissect --image-policy="*" --list /ext.raw | sed "s|^/||" | grep "^usr/" | while read -r f; do
+            [[ -f /$f && ! -L /$f && $(head -c4 "/$f" | od -An -c | tr -d " ") == 177ELF ]] || continue
+            ldd "/$f" 2> /dev/null | sed -n "s|^\t*\(.*\) => not found|/$f: \1|p"
+        done)
+        [[ -z $missing ]] || fail "libraries not found: $missing"
+        bash -euo pipefail -x /test || fail "sysexts/$NAME/test"
+        echo "ok   $NAME sysext: signed, merges on any Fedora 45 kernel, its programs find their libraries & run"
     '
 
 # Install the built image, trusting CERT, to a disk & boot it in a VM. Put RAW, the cockpit sysext, in /var/lib/extensions

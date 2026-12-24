@@ -12,6 +12,8 @@ How a machine fits together, from boot to updates: [how a novatron machine works
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/workstation:45-<arch>` | x86-64, arm64 |
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/homebrew:45-<arch>` | x86-64, arm64 |
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/cockpit:45-<arch>` | x86-64, arm64 |
+| `ghcr.io/defrostediceman/novatron/fedora/sysext/network:45-<arch>` | x86-64, arm64 |
+| `ghcr.io/defrostediceman/novatron/fedora/sysext/firmware:45-<arch>` | x86-64, arm64 |
 
 ## Fedora
 
@@ -539,6 +541,25 @@ new plugin release or Fedora update publishes a new one at the next weekly or pu
 image = "ghcr.io/defrostediceman/novatron/fedora/sysext/cockpit:45-x86-64"
 key = "/usr/share/pki/cosign.pub"
 ```
+
+### network & firmware
+
+Sysexts of Fedora packages alone, published as the cockpit sysext is. Each is a list of packages in
+`sysexts/<name>/packages`, built by [one recipe](sysexts/packages.Containerfile) that ships what the packages add to the base
+under `/usr`, & no package of the base's may change. Their files in `/etc` that `sysexts/<name>/etc-left-out` names are left
+out, as a machine's confext gives them or nothing needs them; any other fails the build. `sysexts/<name>/test` runs once the
+sysext merges.
+
+| Sysext | Packages | For |
+|---|---|---|
+| `network` | `dnsmasq`, `hostapd`, `wpa_supplicant`, `wireguard-tools`, `iproute-tc`, `iw`, `wireless-regdb`, `tcpdump` | a router, a WireGuard tunnel, a Wi-Fi client or access point |
+| `firmware` | `linux-firmware`, `intel-gpu-firmware`, `amd-gpu-firmware`, `iwlwifi-mvm-firmware`, `realtek-firmware` | a machine on real hardware: the server image has no firmware |
+
+- Their units are not enabled: a machine enables what it uses in its confext, with its configuration.
+- dnsmasq makes its user & lease folder as it starts, so it runs after a merge at runtime too. hostapd's sysconfig file is
+  optional, so `/etc/hostapd/hostapd.conf` from a confext is enough.
+- Firmware in a sysext reaches the kernel once it merges, which is in the initramfs on a sealed image, so a driver that
+  loads before then finds none.
 
 & in the machine's confext, `/etc/novatron/firewall.d/cockpit.nft`, to reach it from the network:
 

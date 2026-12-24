@@ -1,0 +1,15 @@
+# a machine's confext gives dnsmasq.conf, hostapd.conf & wpa_supplicant's; the sysconfig files are optional (hostapd's by
+# the sysext's drop-in)
+dnsmasq\.conf
+dnsmasq\.d
+hostapd
+sysconfig/hostapd
+sysconfig/wpa_supplicant
+wpa_supplicant
+wireguard
+logrotate\.d
+# RDMA, libnl's classifier names & the PKCS#11 provider, which nothing here uses
+libibverbs\.d
+libnl
+rdma
+pki/tls/openssl\.d/pkcs11-provider\.conf

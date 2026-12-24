@@ -1,0 +1,10 @@
+[[ $(dnsmasq --version) == "Dnsmasq version "* ]]
+# hostapd -v exits 1
+[[ $(hostapd -v 2>&1 || true) == "hostapd v"* ]]
+[[ $(wpa_supplicant -v) == "wpa_supplicant v"* ]]
+wg --version
+tc -V
+iw --version
+tcpdump --version
+test -s /usr/lib/firmware/regulatory.db -a -s /usr/lib/sysusers.d/dnsmasq.conf
+test -s /usr/lib/systemd/system/hostapd.service.d/10-sysext.conf -a -s /usr/lib/systemd/system/dnsmasq.service.d/10-sysext.conf
