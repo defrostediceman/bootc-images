@@ -1361,9 +1361,12 @@ cockpit-sysext-test raw cert:
             grep -qE "^${p%:*} .* /usr/share/cockpit/${p#*:}\$" <<< "$packages" || fail "Cockpit does not find its ${p%:*} page: $packages"
         done
         [[ -L /usr/lib/systemd/system/sockets.target.wants/cockpit.socket ]] || fail "cockpit.socket is not enabled"
+        [[ $(swtpm_setup --tpm2 --print-profiles) == *default-v1* ]] &&
+            [[ -x /usr/bin/swtpm && -x /usr/bin/swtpm_localca && -x /usr/bin/certtool && -x /usr/libexec/virtiofsd ]] ||
+            fail "vmspawn cannot give a guest a TPM or a shared folder"
         grep -q "file=/usr/share/cockpit-sysext/disallowed-users onerr=fail" /usr/lib/pam.d/cockpit && grep -qx root /usr/share/cockpit-sysext/disallowed-users ||
             fail "its PAM service does not refuse root"
-        echo "ok   cockpit sysext: signed, merges on any Fedora 45 kernel, its programs find their libraries, Cockpit finds every page"
+        echo "ok   cockpit sysext: signed, merges on any Fedora 45 kernel, its programs find their libraries, Cockpit finds every page, guests get TPMs & shared folders"
     '
 
 # Check RAW, the sysext of Fedora packages NAME, on the built image, in a container: it merges only once CERT is trusted,

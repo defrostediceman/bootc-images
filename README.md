@@ -526,7 +526,8 @@ new plugin release or Fedora update publishes a new one at the next weekly or pu
   [its Containerfile](sysexts/cockpit/Containerfile) & by fingerprint, & each RPM must be signed by it, checked against
   that key alone. A key that changes, or an unsigned RPM, fails the build.
 - It holds what the packages add to the base, QEMU too, which `cockpit-machined` needs for vmspawn, & no package of the
-  base's may change. It carries `ID=fedora` & `VERSION_ID=45`, so it merges on the base & the workstation, whatever the kernel.
+  base's may change. `swtpm-tools` gives a guest a virtual TPM (`swtpm` is in the base image, as its SELinux module needs it) & `virtiofsd` a
+  shared folder. It carries `ID=fedora` & `VERSION_ID=45`, so it merges on the base & the workstation, whatever the kernel.
 - `cockpit.socket` is enabled from `/usr`, so Cockpit listens on 9090 from the first boot with it, or after
   `systemctl start cockpit.socket` once a refresh merged it. The firewall still drops 9090: a machine opens it in its confext.
 - Cockpit's PAM service is in `/usr/lib/pam.d`, & refuses root from `/usr/share/cockpit-sysext/disallowed-users`, as
