@@ -401,6 +401,7 @@ test:
         run0 id -u > /root/f && [[ $(< /root/f) == 0 ]]
     }
     check "run0 reads & writes files" run0_files
+    check "networkd reads a WireGuard key in its state folder" bash -c 'k=/var/lib/systemd/network/check.key n=/run/systemd/network/90-check.netdev; install -m 0640 -g systemd-network /dev/null $k && head -c 32 /dev/urandom | base64 > $k; mkdir -p ${n%/*}; printf "[NetDev]\nName=wgcheck\nKind=wireguard\n[WireGuard]\nPrivateKeyFile=%s\n" $k > $n; networkctl reload; for i in {1..20}; do ip link show wgcheck > /dev/null 2>&1 && break; sleep 0.5; done; ip link show wgcheck; r=$?; rm $k $n; networkctl reload; ip link del wgcheck; exit $r'
     check "run0 runs bootc, with or without a shell" bash -c 'runuser -l admin -c "run0 bootc status" | grep -q BootcHost && runuser -l admin -c "run0 --via-shell bootc status" | grep -q BootcHost'
     key_is_safe() {
         runuser -l admin -c 'mkdir -m 700 .ssh && restorecon .ssh && echo key > .ssh/id && ! run0 true > .ssh/id' && label /var/home/admin/.ssh/id ssh_home_t
