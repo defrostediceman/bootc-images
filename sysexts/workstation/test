@@ -1,0 +1,7 @@
+[[ $(ghostty --version) == "Ghostty "* ]]
+[[ $(firefox-beta --version) =~ ^Mozilla\ Firefox\ [0-9.]+b[0-9]+$ ]]
+# sessions get its GSettings schemas, Nautilus's too
+env=$(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-generator)
+schemas=$(sed -n 's/^GSETTINGS_SCHEMA_DIR=//p' <<< "$env")
+[[ $schemas == /usr/share/workstation-sysext/glib-2.0/schemas* ]]
+XDG_DATA_DIRS=/none GSETTINGS_SCHEMA_DIR=$schemas gsettings list-keys org.gnome.nautilus.preferences > /dev/null
