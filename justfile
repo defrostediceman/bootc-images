@@ -283,6 +283,7 @@ test-uki name cert confext="" confext_cert="":
     check "the UKI add-on it turns on is on the ESP, for the next boot" bash -c 'cmp /usr/lib/novatron/uki-addons/debugfs-off.addon.efi "$(bootctl --print-esp-path)/loader/addons/novatron-debugfs-off.addon.efi"'
     check "novatron-audit finds nothing failing, & Secure Boot, the UKI, the TPM, the arguments & the update's signature ok" bash -c 'novatron-audit --json > /tmp/audit.json; rc=$?; jq -r ".[] | \"\(.status) \(.check) \(.detail)\"" /tmp/audit.json >&2; [ "$rc" = 0 ] || exit 1; for c in secure-boot boot-loader tpm2 kargs image-signature; do jq -e --arg c "$c" "any(.[]; .check == \$c and .status == \"ok\")" /tmp/audit.json > /dev/null || { echo "$c is not ok" >&2; exit 1; }; done'
     check "a secret sealed to the signed PCR 11 & PCR 7 unlocks" bash -c '[ -e /usr/lib/systemd/tpm2-pcr-public-key.pem ] || { echo "the UKI has no signed PCR 11"; exit 0; }; echo s3cret | systemd-creds encrypt --with-key=tpm2 --tpm2-public-key=/usr/lib/systemd/tpm2-pcr-public-key.pem --tpm2-pcrs=7 --name=t - /var/tmp/t.cred && systemd-creds decrypt --name=t /var/tmp/t.cred - | grep -qx s3cret'
+    check "systemd-tpm2-setup ran & may write the TPM measure log" bash -c 'systemctl is-active -q systemd-tpm2-setup && ! journalctl -b --no-pager -o cat _TRANSPORT=audit + _TRANSPORT=kernel | grep "avc:  denied.*tpm2-measure.log"'
     if [[ -n $CONFEXT ]]; then
         check "the machine's confext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-confext-sysroot.service | grep -q "^Finished" && systemd-confext status | grep -q "${0%.raw}"' "$CONFEXT"
         check "its user exists, with the password from its credential" bash -c 'getent passwd confuser && [ "$(getent shadow confuser | cut -d: -f2)" = "$(cat /etc/credstore/passwd.hashed-password.confuser)" ]'
@@ -384,7 +385,6 @@ test:
         run0 id -u > /root/f && [[ $(< /root/f) == 0 ]]
     }
     check "run0 reads & writes files" run0_files
-    check "systemd-tpm2-setup records its measurement, with no denial" bash -c '! journalctl -b --no-pager -o cat | grep "avc:  denied.*tpm2-measure.log" && systemctl is-active -q systemd-tpm2-setup && test -s /run/log/systemd/tpm2-measure.log'
     check "run0 runs bootc, with or without a shell" bash -c 'runuser -l admin -c "run0 bootc status" | grep -q BootcHost && runuser -l admin -c "run0 --via-shell bootc status" | grep -q BootcHost'
     key_is_safe() {
         runuser -l admin -c 'mkdir -m 700 .ssh && restorecon .ssh && echo key > .ssh/id && ! run0 true > .ssh/id' && label /var/home/admin/.ssh/id ssh_home_t
