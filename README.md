@@ -213,7 +213,9 @@ initramfs & a command line with the composefs digest of the image, so the kernel
   ESP, in `/loader/addons`, & takes away the ones no longer named, for the next boot. systemd-stub adds an add-on's
   arguments only if the MOK signed it, so the command line stays one novatron signed. A machine's stowah confext item
   can set `check = "systemctl reload novatron-uki-addons"`. A new argument, such as a machine's `pci=realloc=on`, is a
-  new line in `fedora/uki-addons.conf`. NVIDIA's driver settings, such as
+  new line in `fedora/uki-addons.conf`.
+  `microcode`, in the server image for amd64, holds Intel's & AMD's CPU microcode instead of arguments, for a machine on
+  real hardware: a sysext merges too late for it. The workstation has it in its UKI. NVIDIA's driver settings, such as
   keeping nouveau away, belong to the [nvidia](#nvidia) sysext: nouveau is not in the initramfs, & the sysext's
   `modprobe.d` is merged before the root's udev loads drivers, so they apply only where its driver does.
 - arm64 is built & its UKI checked, but only amd64 is booted in the tests: the arm64 runners have no KVM. There,
