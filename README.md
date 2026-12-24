@@ -560,6 +560,8 @@ sysext merges.
 - Their units are not enabled: a machine enables what it uses in its confext, with its configuration.
 - dnsmasq makes its user & lease folder as it starts, so it runs after a merge at runtime too. hostapd's sysconfig file is
   optional, so `/etc/hostapd/hostapd.conf` from a confext is enough.
+- bench's udev rules give a seat's user the devices; a machine driving them over SSH or from a service adds a group in its
+  confext. A mux plugged in before a runtime merge needs replugging, or `udevadm trigger`.
 - Firmware in a sysext reaches the kernel once it merges, which is in the initramfs on a sealed image, so a driver that
   loads before then finds none.
 
