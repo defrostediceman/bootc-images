@@ -62,10 +62,10 @@ in `/etc`: a machine with its confext removed is back to the image's defaults.
 3. **systemd-boot** starts the one **UKI** in `/boot/EFI/Linux`, signed with the MOK. The UKI holds the kernel, the
    initramfs & a fixed command line: `rw`, the composefs digest & the hardening arguments of
    `/usr/lib/bootc/kargs.d`. The root partition is found by its GPT type, not by a `root=` UUID.
-4. **UKI add-ons** in `loader/addons` on the ESP add arguments. systemd-stub takes an add-on only if the MOK signed it,
+4. **UKI add-ons** in `loader/addons` on the ESP add arguments, or CPU microcode. systemd-stub takes an add-on only if the MOK signed it,
    so the command line is always one novatron signed. The image carries `nosmt`, `init-on-free`, `iommu-strict`,
-   `debugfs-off`, `no-nouveau` & `lockdown` (`fedora/uki-addons.conf`); a machine names the ones it wants in
-   `/etc/novatron/uki-addons`, & `novatron-uki-addons.service` copies them to the ESP for the next boot.
+   `debugfs-off`, `no-nouveau`, `lockdown`, `sig-enforce` & `early-dma-off` (`fedora/uki-addons.conf`), & the server's on
+   amd64 `microcode`; a machine names the ones it wants in `/etc/novatron/uki-addons`, & `novatron-uki-addons.service` copies them to the ESP for the next boot.
 5. **The initramfs merges the extensions.** bootc sets up the real `/usr`, `/etc` & `/var`, then `systemd-sysext` &
    `systemd-confext` merge the signed images in `/var/lib/extensions` & `/var/lib/confexts`, before the root's systemd
    starts. So a confext's users, units & hostname count from the first moment, & the NVIDIA sysext's `modprobe.d` is in

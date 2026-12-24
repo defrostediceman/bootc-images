@@ -97,7 +97,19 @@ seal-uki name out="output/uki":
                 --secureboot-certificate /keys/cert.pem --output "/keys/addons/$name.addon.efi" > /dev/null
             sbverify --cert /keys/cert.pem "/keys/addons/$name.addon.efi" > /dev/null
             echo "the add-on $name: $args"
-        done < /keys/addons.conf'
+        done < /keys/addons.conf
+        # the workstation has its microcode in the UKI
+        [[ $1 == fedora && $arch == x64 ]] || exit 0
+        dnf -yq install --setopt=install_weak_deps=False amd-ucode-firmware cpio microcode_ctl > /dev/null
+        early=$(mktemp -d)
+        mkdir -p "$early/kernel/x86/microcode"
+        cat /usr/lib/firmware/amd-ucode/microcode_amd*.bin > "$early/kernel/x86/microcode/AuthenticAMD.bin"
+        cat /usr/lib/firmware/intel-ucode/??-??-?? > "$early/kernel/x86/microcode/GenuineIntel.bin"
+        (cd "$early" && find kernel | LC_ALL=C sort | cpio -o -H newc --quiet -R 0:0) > /tmp/ucode.cpio
+        ukify build --microcode /tmp/ucode.cpio --signtool sbsign --secureboot-private-key /keys/key \
+            --secureboot-certificate /keys/cert.pem --output /keys/addons/microcode.addon.efi > /dev/null
+        sbverify --cert /keys/cert.pem /keys/addons/microcode.addon.efi > /dev/null
+        echo "the add-on microcode: Intel & AMD CPU microcode"' - "{{ name }}"
     printf '%s\n' "FROM $built" "COPY shim/ /usr/lib/shim/" "COPY addons/ /usr/lib/novatron/uki-addons/" "${pcr[*]}" \
         > "$keys/Containerfile"
     {{ podman }} build --security-opt label=disable -t "$signed" -f "$keys/Containerfile" "$keys"
@@ -179,6 +191,7 @@ test-uki name cert confext="" confext_cert="":
     openssl passwd -6 -salt novatrontest provision1234 > "$work/hash"
     printf 'provisioned\n' > "$work/file"
     printf 'debugfs-off\n' > "$work/addons"
+    [[ "{{ name }}" != fedora ]] || printf 'microcode\n' >> "$work/addons"
     printf '{"auths":{"registry.example":{"auth":"dGVzdDp0ZXN0"}}}' > "$work/registry"
     mkdir -p "$work/tree/lib/provision-test" && printf 'kept\n' > "$work/tree/lib/provision-test/state"
     cat > "$work/machine.toml" << EOT
@@ -311,6 +324,9 @@ test-uki name cert confext="" confext_cert="":
     }
     check "it boots again, with no failed units" bash -c 'systemctl is-system-running --wait; [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
     check "the add-on's argument is on the signed command line" bash -c 'cat /proc/cmdline; grep -qw debugfs=off /proc/cmdline'
+    # the stub measures microcode it takes by the add-on's file name, in UTF-16; shim logs its whole path, so not after a \
+    # backslash. A VM's kernel loads none
+    check "the stub took the microcode add-on, where it is turned on" bash -c 'grep -qx microcode /etc/novatron/uki-addons || exit 0; tr -d "\\0" < /sys/kernel/security/tpm0/binary_bios_measurements | LC_ALL=C grep -aq "[^\\]novatron-microcode[.]addon[.]efi"'
     check "the secret sealed last boot still unlocks" bash -c '[ -e /var/tmp/t.cred ] || exit 0; systemd-creds decrypt --name=t /var/tmp/t.cred - | grep -qx s3cret'
     check "the root is not grown twice" bash -c '! journalctl -b -o cat -u novatron-growroot | grep "^growing"'
     exit "$fail"
