@@ -1,0 +1,4 @@
+; systemd-tpm2-setup runs as init_t & records what it measures in /run/log/systemd/tpm2-measure.log, which has syslog's
+; label as it lies under /run/log. Fedora lets init_t create that file but not write it, so the record was lost.
+; The same permissions as Fedora gives systemd-pcrextend.
+(allow init_t syslogd_var_run_t (file (open getattr read write lock ioctl setattr)))
