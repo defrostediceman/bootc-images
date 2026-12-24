@@ -1,0 +1,4 @@
+; systemd's TPM tools (tpm2-setup, pcrextend, pcrlock) run as init_t & write their measurements to
+; /run/log/systemd/tpm2-measure.log, which lies under /run/log & so has syslog's label: without this the measurement is
+; made but its record in the log is lost.
+(allow init_t syslogd_var_run_t (file (open getattr read write append lock ioctl)))

@@ -89,7 +89,7 @@ for p in bootupd grub2-common shim-x64 shim-aa64; do
     if rpm -q --quiet "$p"; then echo "$p is back" >&2; exit 1; fi
 done
 
-semodule -i /usr/share/selinux/packages/run0.cil /usr/share/selinux/packages/importd.cil
+semodule -i /usr/share/selinux/packages/run0.cil /usr/share/selinux/packages/importd.cil /usr/share/selinux/packages/tpm2.cil
 systemctl enable sshd systemd-networkd systemd-resolved systemd-timesyncd stowah.service stowah.timer \
     confext-unmerge shim-update registry-login novatron-firewall novatron-growroot novatron-uki-addons fstrim.timer
 rm -rf /boot/efi /run/dnf /run/selinux-policy /var/log/* /var/cache/* /var/lib/*

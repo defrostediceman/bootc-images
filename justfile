@@ -384,6 +384,7 @@ test:
         run0 id -u > /root/f && [[ $(< /root/f) == 0 ]]
     }
     check "run0 reads & writes files" run0_files
+    check "systemd-tpm2-setup records its measurement, with no denial" bash -c '! journalctl -b --no-pager -o cat | grep "avc:  denied.*tpm2-measure.log" && systemctl is-active -q systemd-tpm2-setup && test -s /run/log/systemd/tpm2-measure.log'
     check "run0 runs bootc, with or without a shell" bash -c 'runuser -l admin -c "run0 bootc status" | grep -q BootcHost && runuser -l admin -c "run0 --via-shell bootc status" | grep -q BootcHost'
     key_is_safe() {
         runuser -l admin -c 'mkdir -m 700 .ssh && restorecon .ssh && echo key > .ssh/id && ! run0 true > .ssh/id' && label /var/home/admin/.ssh/id ssh_home_t
