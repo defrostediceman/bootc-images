@@ -1,5 +1,5 @@
 # The tree of the nvidia sysext, for the one kernel of BASE: nvdriver, NVIDIA's open modules & NVIDIA's userspace.
-ARG BASE=localhost/fedora-bootc:45
+ARG BASE
 
 FROM ${BASE} AS base
 
@@ -32,7 +32,8 @@ EOF
 FROM base AS userspace
 COPY --from=fetch /src/nv /src/nv
 
-# NVIDIA's userspace, installed into a copy of the base, keeping only what it adds under /usr.
+# NVIDIA's userspace, installed into a copy of the base, keeping only what it adds under /usr. Left out too: three libraries
+# that need GTK 2 & older OpenSSLs, which Fedora hasn't got, & a link to a 64-bit library where 32-bit ones go.
 RUN <<'EOF'
 set -euo pipefail
 snap() { find /usr /etc -xdev \( -type f -o -type l \) | sort; }
@@ -42,7 +43,7 @@ snap > /tmp/before
     --no-rebuild-initramfs --no-install-libglvnd --no-install-compat32-libs --systemd \
     --log-file-name=/tmp/installer.log > /tmp/installer.out 2>&1 || { tail -30 /tmp/installer.log; exit 1; }
 snap | comm -13 /tmp/before - > /tmp/added
-grep '^/usr/' /tmp/added | grep -vE '/nvidia-(installer|uninstall|bug-report\.sh|networking-bug-report\.py)|/man1/nvidia-installer' |
+grep '^/usr/' /tmp/added | grep -vE '/nvidia-(installer|uninstall|bug-report\.sh|networking-bug-report\.py)|/man1/nvidia-installer|/libnvidia-(gtk2|pkcs11)|^/usr/lib/libGL' |
     while read -r f; do mkdir -p "/tree${f%/*}"; cp -a "$f" "/tree$f"; done
 for f in vulkan/icd.d/nvidia_icd.json vulkan/implicit_layer.d/nvidia_layers.json; do
     install -Dm644 "/etc/$f" "/tree/usr/share/$f"
@@ -53,27 +54,27 @@ grep -q '/usr/bin/nvidia-smi$' /tmp/added
 test -e /tree/usr/lib64/libcuda.so.1
 EOF
 
-FROM quay.io/fedora/fedora:45 AS build
-ARG KVER
+# Fedora's tools for the base's kernel, & nothing else
+FROM quay.io/fedora/fedora:45 AS tools
+COPY --from=base /usr/lib/modules /base-modules
+RUN dnf -y -q install --setopt=install_weak_deps=False gcc make kmod openssl python3 binutils elfutils-libelf-devel \
+    "kernel-devel-$(ls /base-modules)" && dnf clean all
+
+FROM tools AS build
 ARG RUST_VERSION=1.100.0
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH RUSTUP_TOOLCHAIN=${RUST_VERSION}
-COPY --from=base /usr/lib/modules /base-modules
 COPY --from=fetch /src /src
 
 RUN <<'EOF'
 set -euo pipefail
-[ "$(ls /base-modules)" = "$KVER" ] || { echo "the base's kernel is $(ls /base-modules), not $KVER" >&2; exit 1; }
-dnf -y -q install --setopt=install_weak_deps=False gcc make kmod openssl python3 binutils elfutils-libelf-devel "kernel-devel-$KVER"
-dnf clean all
 install -m755 /src/rustup-init /usr/local/bin/rustup-init
 rustup-init -y -q --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION" --target x86_64-unknown-none
 EOF
 
-COPY --from=userspace /tree /tree
-
 # Both drivers, built with no secret in reach. nvdriver's bridges to NVIDIA's modules are left out.
 RUN <<'EOF'
 set -euo pipefail
+KVER=$(ls /base-modules)
 ksrc=/usr/src/kernels/$KVER mods=/tree/usr/lib/modules/$KVER/extra
 make -s -C /src/nv/kernel-open -j"$(nproc)" modules SYSSRC="$ksrc" IGNORE_CC_MISMATCH=1 > /tmp/open.log 2>&1 ||
     { tail -40 /tmp/open.log; exit 1; }
@@ -83,7 +84,6 @@ mkdir -p "$mods/nvidia" "$mods/nvdriver"
 install -m644 /src/nv/kernel-open/{nvidia,nvidia-modeset,nvidia-drm,nvidia-uvm,nvidia-peermem}.ko "$mods/nvidia/"
 install -m644 /src/nvdriver/kernel-open/{nvidia_rs,nvidia_rs_modeset,nvidia_rs_drm,nvidia_rs_peermem}.ko "$mods/nvdriver/"
 for ko in "$mods"/*/*.ko; do strip --strip-debug "$ko"; done
-install -Dm755 "$ksrc/scripts/sign-file" /usr/local/bin/sign-file
 EOF
 
 # nvdriver's Ada boot code, from the 580.178.04 kernel object of NVIDIA's open modules (kernel-open, MIT or GPL-2.0),
@@ -95,7 +95,6 @@ grep -qx 'MODULE_LICENSE("Dual MIT/GPL");' /src/nv-boot/kernel-open/nvidia/nv.c
 python3 /src/nvdriver/tools/extract_gsp_boot_ucode.py --chip ad102 \
     --rm-object /src/nv-boot/kernel-open/nvidia/nv-kernel.o_binary --out-dir "$fw"
 for f in bootloader booter_load booter_unload scrubber; do test -s "$fw/ad102/gsp/$f-580.bin"; done
-for f in gsp ucodes; do test -s "$fw/620.85.02/${f}_ga10x.bin"; done
 install -Dm755 /src/nvdriver/tools/bind_dev_nodes.sh /tree/usr/libexec/nvdriver-bind-dev-nodes
 install -Dm755 /src/nvdriver/tools/patch_cdi.py /tree/usr/libexec/nvdriver-cdi-patch
 install -Dm644 /src/nv/LICENSE "$doc/LICENSE.nvidia"
@@ -106,6 +105,7 @@ EOF
 # The merged modules.dep covers all of /usr/lib/modules/<kernel>, so it is the base's & these together.
 RUN <<'EOF'
 set -euo pipefail
+KVER=$(ls /base-modules)
 mkdir -p /depmod/lib
 cp -a /base-modules /depmod/lib/modules
 cp -a "/tree/usr/lib/modules/$KVER/extra" "/depmod/lib/modules/$KVER/"
@@ -119,23 +119,27 @@ grep -q '^extra/nvdriver/nvidia_rs_drm.ko:.*extra/nvdriver/nvidia_rs.ko' "$dep"
 if grep -E '^extra/nvidia/.*nvdriver|^extra/nvdriver/.*extra/nvidia/' "$dep"; then exit 1; fi
 EOF
 
-# Signed with the module signing key, in a layer of its own: only sign-file & modinfo see the key, with no network.
-# MOK_FPR, the certificate's SHA-256, keeps a layer signed with another key from coming out of the cache.
-FROM build AS signed
-ARG MOK_FPR
-RUN --network=none --mount=type=secret,id=MOK_PRIVATE_KEY,required=true --mount=type=secret,id=MOK_CERT_DER,required=true <<'EOF'
+# Signed with mok.key, if CI put it beside mok.crt, or else with a test key. What was downloaded & built could have changed
+# any program where it ran, so this starts from the tools again, & has no network. A link of theirs could still make sign-file
+# read the key as if it were a module, or write over a program here: so no links, & what is signed goes to a folder of its own
+FROM tools AS signed
+COPY --from=build /tree/usr/lib/modules /modules
+RUN --network=none --mount=type=bind,target=/nvidia --mount=type=tmpfs,target=/test <<'EOF'
 set -euo pipefail
-key=/run/secrets/MOK_PRIVATE_KEY cert=/run/secrets/MOK_CERT_DER
-[ "$(sha256sum < "$cert" | cut -d' ' -f1)" = "$MOK_FPR" ] || { echo "MOK_FPR is not the certificate's SHA-256" >&2; exit 1; }
-want=$(openssl x509 -inform DER -in "$cert" -noout -subject -nameopt multiline | sed -n 's/^ *commonName *= *//p')
-for ko in /tree/usr/lib/modules/"$KVER"/extra/*/*.ko; do
-    sign-file sha256 "$key" "$cert" "$ko"
-    [ "$(modinfo -F signer "$ko")" = "$want" ] || { echo "$ko is not signed by $want" >&2; exit 1; }
+key=/nvidia/mok.key cert=/nvidia/mok.crt
+if [ ! -e "$key" ]; then
+    key=/test/key cert=/test/crt
+    openssl req -new -x509 -newkey rsa:2048 -nodes -days 2 -subj "/CN=test module signing" -keyout "$key" -out "$cert" 2> /dev/null
+    install -Dm644 /dev/null /signed/usr/share/nvidia-sysext/TEST-KEY # CI publishes none that has it
+fi
+for ko in /modules/*/extra/*/*.ko; do
+    [ ! -L "$ko" ] || { echo "a link among the modules: $ko" >&2; exit 1; }
+    mkdir -p "/signed/usr/lib${ko%/*}"
+    /usr/src/kernels/*/scripts/sign-file sha256 "$key" "$cert" "$ko" "/signed/usr/lib$ko"
 done
 EOF
 
 FROM scratch
-COPY --from=signed /tree/usr /usr
-COPY sysexts/nvidia/usr /usr
-
-LABEL org.opencontainers.image.source="https://github.com/defrostediceman/novatron"
+COPY --from=userspace /tree/usr /usr
+COPY --from=build /tree/usr /usr
+COPY --from=signed /signed/usr /usr

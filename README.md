@@ -187,7 +187,7 @@ FROM ghcr.io/defrostediceman/novatron/fedora/workstation:45
 `novatron/fedora/server:45` & `novatron/fedora/workstation:45` are the base & the workstation sealed for Secure Boot with a
 UKI, to install & boot as they are; only the sealed images are published:
 Microsoft's shim, then systemd-boot & one UKI, both signed with the MOK, the `publish` environment's
-`MOK_PRIVATE_KEY` & `MOK_CERT_DER`, the key that signs the [nvidia](#nvidia) modules. The UKI holds the kernel, the
+`MOK_PRIVATE_KEY`, whose certificate is [nvidia/mok.crt](nvidia/mok.crt): the key that signs the [nvidia](#nvidia) modules too. The UKI holds the kernel, the
 initramfs & a command line with the composefs digest of the image, so the kernel, initramfs, arguments & every file in
 `/usr` are what was signed.
 
@@ -201,7 +201,7 @@ initramfs & a command line with the composefs digest of the image, so the kernel
   any UKI that key signed: it keeps unlocking across updates, & not under anything else. Re-seal secrets sealed to
   PCR 7 alone once a machine runs a UKI signed for PCR 11. `novatron-provision --seal` binds to it too, as the image
   it runs from carries the key: a new `PCR_PRIVATE_KEY` means re-sealing every secret, so keep it backed up.
-- Enrol `MOK_CERT_DER` once: `run0 mokutil --import mok.der`, reboot & approve it in MokManager.
+- Enrol the MOK's certificate once, as [nvidia](#on-a-machine) says.
 - Install it with `bootc install to-disk --composefs-backend`, then put shim in front of systemd-boot with the image's
   `/usr/libexec/shim-update ESP`, ESP being the new disk's boot partition, mounted: bootc installs systemd-boot alone
   ([bootc#2512](https://github.com/bootc-dev/bootc/pull/2512)), which firmware refuses with Secure Boot on. From then on
@@ -332,8 +332,7 @@ sysexts & confexts merge only if they are disk images whose dm-verity root hash 
 trusts: the image policy is `root=signed+absent:usr=signed+absent` for sysexts and `root=signed+absent` for confexts
 (`/usr/lib/systemd/{sysext,confext}.conf.d/60-signed.conf`), in the initramfs too. A plain file system, an image with
 unsigned verity or one signed for another certificate is refused, and a refused image never merges.
-[extendah](https://github.com/defrostediceman/extendah) builds & signs them (nvidia's, the
-[ext action](https://github.com/defrostediceman/actions)). Directories in `/var/lib/extensions` are not
+[extendah](https://github.com/defrostediceman/extendah) builds & signs them. Directories in `/var/lib/extensions` are not
 disk images, & no policy covers them.
 
 One refused image can stop the others of its kind, as the VM test shows:
@@ -355,9 +354,7 @@ and the platform keyring (the firmware's `db`). A MOK key, such as the one for N
 extensions too: keep it apart from the extension key, & as safe. An image signed for the arm64 partition types merges
 on x86-64 too.
 
-**A build needs a certificate.** With none, every extension would be refused, so the build fails unless
-`--build-arg EXTENSION_CERTS=optional` is given, as pull requests & tests do (`just build --build-arg
-EXTENSION_CERTS=optional`): what is published always trusts one. The extension signing certificate goes in
+**A build needs a certificate.** With none, every extension would be refused, so the build fails. The extension signing certificate goes in
 `fedora/system-files/usr/lib/verity.d/` as a PEM `.crt` (the public half only: the build refuses a key), where the build
 checks it and puts it in the initramfs. Before the first image with it is published, sign again every extension the
 machines merge, or they are refused. An image built on this one can add its own in `/usr/lib/verity.d`, then must
@@ -401,12 +398,13 @@ need a key of your own.
 ## Sysexts
 
 A sysext adds programs to `/usr` without a new image. [extendah.toml](extendah.toml) says which there are and what each one is
-made of, and [extendah](https://github.com/defrostediceman/extendah) builds, tests, signs and publishes them. Only
-[nvidia](#nvidia) is made another way, as it is for one kernel.
+made of, and [extendah](https://github.com/defrostediceman/extendah) builds, tests, signs and publishes them. [nvidia](#nvidia)
+has a folder and an extendah.toml of its own, as it fits one kernel and is built with the image that has it.
 
 | Sysext | What it is for |
 |---|---|
 | [`workstation`](#workstation-1) | Files, Disks, Ghostty, Firefox Beta and GNOME extensions, for the workstation image alone |
+| [`nvidia`](#nvidia) | NVIDIA's driver, for one kernel of the image |
 | [`homebrew`](#homebrew) | Homebrew: command line tools that Fedora lacks |
 | [`cockpit`](#cockpit) | looking after a machine from a browser, with pages for virtual machines and the firewall, and QEMU |
 | `crampon` | [containers from OCI images](https://github.com/defrostediceman/crampon), with systemd-nspawn |
@@ -454,7 +452,7 @@ You need `podman` and `just`. These are the commands that CI runs:
 just ext build network      # leaves it in output/network-x86-64
 just ext test network       # merges it in a container of the published image, and runs its test. It asks for your password
 just ext show network       # lists what is in it
-just ext each build test    # builds and tests all of them
+just ext each build test    # builds and tests all of them, but nvidia
 ```
 
 `just ext` fetches extendah at the commit that [sysexts.yaml](.github/workflows/sysexts.yaml) names, so both are always the same
@@ -519,39 +517,8 @@ up, and new releases of the three projects wait too.
 
 ### nvidia
 
-The NVIDIA driver for one kernel of the image, built with it, as a [systemd-sysext](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysext.html):
-an OCI artifact holding `nvidia-<kernel>-<hash>-x86-64.raw`, a disk image whose verity is signed for the certificate in
-[/usr/lib/verity.d](#signed-extensions), tagged with the kernel (`uname -r`) and with `<kernel>-<hash>`, where the hash
-covers [sysexts/nvidia](sysexts/nvidia). `<kernel>-<hash>` is published once & never moved; the kernel's tag follows the
-newest. It is published before the base of that kernel.
-
-| What | Version |
-|---|---|
-| [nvdriver](https://github.com/nvdriver/nvdriver), the default driver | 0.4.0 |
-| NVIDIA's open kernel modules, the fallback | 620.85.02 |
-| NVIDIA's userspace & GSP firmware, unchanged from its `.run` | 620.85.02 |
-| Ada boot firmware, from the kernel object of NVIDIA's open modules (MIT or GPL-2.0) | 580.178.04 |
-
-- It is named `nvidia-<kernel>` and carries `SYSEXT_LEVEL=<kernel>`, as the image's os-release does, so it merges only on
-  its kernel: an update's can be put in `/var/lib/extensions` before the reboot, beside the running kernel's, & is merged in
-  the initramfs of the first boot into it. Its `modules.dep` is the image's with these modules added, so an image with modules of
-  its own loses them while it is merged.
-- Merged in the initramfs, udev's rule loads the driver for an NVIDIA display controller. `nvidia-driver-wait` holds the
-  display manager until udev is done, `nvdriver-devnodes` gives nvdriver's devices NVIDIA's names, and `nvidia-cdi` writes
-  `/etc/cdi/nvidia.yaml` when the host has `nvidia-ctk` (nvdriver's patch needs Python with PyYAML).
-- For NVIDIA's open modules, link `/run/modprobe.d/nvidia-driver.conf` (or `/etc/modprobe.d/`) to
-  `/usr/share/nvidia-sysext/nvidia-open.conf` before udev starts.
-- Suspend & hibernate keep video memory: the open modules save it with the kernel's suspend notifiers, in a kernel
-  shmem file SELinux does not check, & nvdriver with its own power management. Do not set `NVreg_TemporaryFilePath`:
-  `systemd-sleep` opens that file, & SELinux denies it there (`nvidia_suspend returned 0x59`). For s2idle with the GPU
-  powered off, where the firmware supports it, a host can add `NVreg_EnableS0ixPowerManagement=1`.
-- OpenCL reads `/etc/OpenCL/vendors/nvidia.icd`, which a sysext cannot hold: the host adds it (`libnvidia-opencl.so.1`).
-- The modules are signed with the module signing key, whose certificate is the `MOK_CERT_DER` secret (base64) of the
-  `publish` environment; an image built on this one ships it as its `mok.der`. Enrol it once with `run0 mokutil --import mok.der` and
-  approve it at the next boot, as for `shim-enrol` above.
-
-With [stowah](https://github.com/defrostediceman/stowah), which links it as `/var/lib/extensions/nvidia-<kernel>.raw`
-(& `stowah fetch --kernel <kernel>` fetches an update's before its reboot):
+NVIDIA's driver. A driver fits one kernel only, so each kernel of the image has a sysext of its own, and its tag is the kernel, as
+`uname -r` prints it. It is for x86-64 only. A machine names it like this, and stowah puts its kernel in place of `{kernel}`:
 
 ```toml
 [sysext.nvidia]
@@ -559,6 +526,102 @@ image = "ghcr.io/defrostediceman/novatron/fedora/sysext/nvidia:{kernel}"
 key = "/usr/share/pki/sigstore/novatron.pub"
 kernel = true
 ```
+
+| What is in it | Version |
+|---|---|
+| [nvdriver](https://github.com/nvdriver/nvdriver), the default driver | 0.4.0 |
+| NVIDIA's open kernel modules, the fallback | 620.85.02 |
+| NVIDIA's userspace and GSP firmware, as its `.run` installs them, but for `libnvidia-gtk2` and `libnvidia-pkcs11`, which need libraries that Fedora hasn't got | 620.85.02 |
+| Ada boot firmware, from the kernel object of NVIDIA's open modules (MIT or GPL-2.0) | 580.178.04 |
+
+#### On a machine
+
+- **Secure Boot.** Its modules are signed with novatron's MOK, whose certificate is [nvidia/mok.crt](nvidia/mok.crt). A machine
+  that boots a [sealed image](#sealed-images) with Secure Boot has it enrolled already. On any other, run these once, reboot, and
+  approve it in MokManager, which starts first:
+
+  ```sh
+  openssl x509 -in mok.crt -outform DER -out mok.der
+  run0 mokutil --import mok.der
+  ```
+
+- **Kernel updates.** A machine can hold the sysexts of several kernels, and systemd merges only the one for the kernel that runs.
+  **Nothing fetches the next one before the reboot, unless the machine is told to:** `run0 stowah fetch --kernel KERNEL`. Without
+  that, the first boot into a new kernel has no NVIDIA driver, and nouveau may take the card. stowah fetches the sysext during that
+  boot, and the driver loads at the next one.
+- **Which driver.** nvdriver is the default. For NVIDIA's open modules, link `/etc/modprobe.d/nvidia-driver.conf` to
+  `/usr/share/nvidia-sysext/nvidia-open.conf`, and reboot.
+- **As it boots,** udev loads the driver when it finds an NVIDIA display controller. `nvidia-driver-wait` holds the display
+  manager until then, `nvdriver-devnodes` gives nvdriver's devices NVIDIA's names, and `nvidia-cdi` writes `/etc/cdi/nvidia.yaml`
+  for containers if the machine has `nvidia-ctk` (for nvdriver it also needs Python with PyYAML).
+- **Suspend and hibernate** keep video memory. Don't set `NVreg_TemporaryFilePath`: `systemd-sleep` opens that file, and SELinux
+  denies it (`nvidia_suspend returned 0x59`). For s2idle with the GPU powered off, where the firmware supports it, a machine can
+  add `NVreg_EnableS0ixPowerManagement=1`.
+- **OpenCL** reads `/etc/OpenCL/vendors/nvidia.icd`, which a sysext can't hold: a machine adds it, with the line
+  `libnvidia-opencl.so.1`.
+- **Modules of your own** in an image built on this one can't be found while it is merged: its `modules.dep` lists the image's
+  modules and the driver's.
+
+#### Build and test it by hand
+
+It is built with the same commands as the others, in the folder [nvidia](nvidia):
+
+```sh
+cd nvidia
+just ext build nvidia   # for the kernel of the published image. It compiles two drivers: allow 25 GB of free disk
+just ext test nvidia
+just boot nvidia        # boots the published workstation with it in a virtual machine
+```
+
+With no key, it signs the modules with a test key, made for that build. Secure Boot refuses those, so don't use it on a machine.
+
+For the kernel of an image you built with `just build && just build-workstation`, use these instead. They run as root, whose podman
+has that image, so run `sudo rm -r nvidia/output` before you go back to the others:
+
+```sh
+just nvidia build
+just nvidia test
+just workstation=localhost/fedora-bootc-workstation boot nvidia
+```
+
+These show that it merges, on its kernel alone, and that the right modules would be loaded. They have no NVIDIA card, so only a
+machine with one shows whether the driver works.
+
+#### How it is published
+
+The workflow [Build](.github/workflows/build.yaml) makes it for the kernel of the image it has just built, but only if there is
+something new. What is published carries a version, which `just nvidia-version` prints: a hash of the last commit's files that it is
+made of, and of the certificates and the key that machines trust it by. If the registry has this version for this kernel, the
+workflow only boots it with the new workstation image, and runs its `test` there. So a new kernel builds it, or a change to any of
+those files. A change to its `test` doesn't, nor does a newer extendah.
+
+On `main` it is published before the images, so that no machine updates to a kernel that has no driver yet. The keys stay away
+from what is downloaded and compiled:
+
+- **The key for the modules** is `MOK_PRIVATE_KEY`, in the environment `publish`. The job that builds the images has it, as it signs
+  those with it too. Of the driver's build, only the last step of the [Containerfile](nvidia/extensions/nvidia/Containerfile) sees it.
+  That one has nothing but Fedora's tools and no network, and takes only plain files from the steps before it.
+- **On `main`, nothing in the sysext runs on the runner,** only in the virtual machine it is booted in. `just nvidia test` does run it there, as
+  root, so only pull requests do that.
+- **The keys for the image and the registry** are only in the job that publishes, which runs nothing of what was built.
+- **A pull request has no keys.** It signs the modules with a test key, and puts the file `/usr/share/nvidia-sysext/TEST-KEY` in
+  the image. The publishing job stops if it finds that file.
+
+You shouldn't need to publish it by hand. If you do, use `just nvidia publish`, from a clean checkout: it refuses a test key's modules
+too.
+
+#### Change it
+
+- **A new driver:** the versions and their checksums are at the top of the Containerfile. nvdriver's release notes say which
+  version of NVIDIA's files it is made for. That one is also in
+  [nvdriver.conf](nvidia/extensions/nvidia/usr/share/nvidia-sysext/nvdriver.conf), where `test` checks it, and in the table above.
+- **A new MOK:** first enrol its certificate on every machine, beside the old one, [as above](#on-a-machine). A machine with Secure Boot that
+  hasn't got it refuses the next image, and the driver. Then change the secret `MOK_PRIVATE_KEY`, and merge the certificate as
+  `nvidia/mok.crt`. The workflow stops on `main` if the two don't belong together.
+- **To go back on one machine:** `run0 stowah rollback sysext.nvidia`, and reboot. It is for the running kernel alone: the next kernel's sysext
+  has the newest driver again. If the driver came with a new kernel, there is no earlier one to go back to, so go back to the old kernel, which still
+  has its own: `run0 bootc rollback`, and reboot.
+- **To go back on every machine:** revert the change in `nvidia/`. The older driver is then built and published again.
 
 ### workstation
 
@@ -680,18 +743,17 @@ docker:
 
 ## Development
 
-`just build` (with `--build-arg EXTENSION_CERTS=optional` while no certificate is in `fedora/system-files/usr/lib/verity.d`), then `just test`, which installs the image to a disk, with a certificate made for the test trusted, boots it in a VM and checks it over SSH, with signed, unsigned & wrongly signed extensions. The test needs
+`just build`, then `just test`, which installs the image to a disk, with a certificate made for the test trusted, boots it in a VM and checks it over SSH, with signed, unsigned & wrongly signed extensions. The test needs
 sudo, KVM, QEMU and OVMF. Pull requests build both architectures and boot the amd64 one.
 
-`just seal-uki NAME` seals the built image NAME, `fedora` or `workstation`, with a UKI signed by `MOK_PRIVATE_KEY` &
-`MOK_CERT_DER`, or else a test key, & `just test-uki NAME output/uki/mok.der` installs it, boots it with Secure Boot &
+`just seal-uki NAME` seals the built image NAME, `fedora` or `workstation`, with a UKI signed by `MOK_PRIVATE_KEY`,
+or else a test key, & `just test-uki NAME output/uki/mok.der` installs it, boots it with Secure Boot &
 that certificate as a MOK, & checks that shim & systemd-boot started the UKI, with its composefs digest, following its `45`.
 
 `just build-workstation` builds the workstation on the built image. `just workstation-check` checks that it has the
 base's kernel, modules, `os-release` & extension policy, & that its initramfs holds all the base's does. `just
-test-workstation [RAW CERT]...` boots it in a VM and checks GDM, NetworkManager, resolved, Flathub, preinstall, fwupd & the GNOME defaults, and that each
-sysext RAW is refused until its CERT is trusted, then merges: Build gives it the nvidia sysext, & `just boot workstation` the
-workstation's.
+test-workstation [RAW CERT TEST]...` boots it in a VM and checks GDM, NetworkManager, resolved, Flathub, preinstall, fwupd & the GNOME defaults, and that each
+sysext RAW is refused until its CERT is trusted, then merges & passes its TEST: `just boot nvidia` & `just boot workstation` give it theirs.
 
 [Sysexts](#sysexts) says how to build, test & boot those. `just boot` merges homebrew & cockpit at runtime, then boots again with
 them merged in the initramfs: `brew update` & a formula stowah installs, & Cockpit answering on 9090, with a user let in, root
@@ -699,15 +761,6 @@ not, & the firewall shut until a rule in `/etc/novatron/firewall.d` opens it.
 
 A pull request must pass `lint` & `ci`, which says that everything the change needed has passed. The sysexts have
 [checks of their own](#how-a-change-reaches-the-machines).
-
-`just nvidia` builds the nvidia sysext for the built image, packs & signs it with the
-[ext action](https://github.com/defrostediceman/actions)'s recipes (from `main`;
-`ACTIONS_REF` or `ACTIONS` picks others) and checks it. The modules are compiled with no key in reach, then signed in a
-layer of their own with no network. Pull requests sign the modules & the image with keys made for the run; `main` with the
-`publish` environment's `MOK_PRIVATE_KEY` & `MOK_CERT_DER` (base64) & `EXT_SIGNING_KEY` (PEM, for the certificate in
-`fedora/system-files/usr/lib/verity.d`), and publishes it only with those, & only if its modules are signed by `MOK_CERT_DER`.
-A version, the kernel & a hash of `sysexts/nvidia`, its recipes & the certificates, is published once, so CI takes one that is published already
-(`just nvidia-reuse`), checked against `cosign.pub`, & builds only a new one.
 
 ## License
 

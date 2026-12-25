@@ -1,0 +1,8 @@
+# NVIDIA's driver, for one kernel: that of base. x86-64 only, & in a folder of its own, as build.yaml builds it with the
+# image of that kernel. README.md has the rest
+base = "ghcr.io/defrostediceman/novatron/fedora/workstation:45" # nvidia-settings & some libraries need what the server lacks
+registry = "ghcr.io/defrostediceman/novatron/fedora/sysext"
+
+[sysext.nvidia]
+os = "fedora 45"
+kernel = true # in its name, so that a machine can hold the next kernel's too, & its tag

@@ -1,0 +1,21 @@
+kver=$(ls /usr/lib/modules) conf=/usr/share/nvidia-sysext sd=/usr/lib/systemd
+# its modules are for this kernel, & signed
+for ko in /usr/lib/modules/"$kver"/extra/*/*.ko; do
+    [[ $(modinfo -F vermagic "$ko") == "$kver "* && -n $(modinfo -F signer "$ko") ]]
+done
+# either driver can be chosen, nvdriver by default, & loads none of the other's modules
+[[ $(readlink /usr/lib/modprobe.d/nvidia-driver.conf) == ../../share/nvidia-sysext/nvdriver.conf ]]
+loads() { modprobe -C "$conf/$1.conf" -S "$kver" -n -v nvidia-gpu; }
+nvdriver=$(loads nvdriver) open=$(loads nvidia-open)
+[[ $nvdriver == *"extra/nvdriver/nvidia_rs_drm.ko modeset=1"* && $nvdriver != *extra/nvidia/* ]]
+[[ $open == *"extra/nvidia/nvidia-drm.ko modeset=1 fbdev=1"* && $open != *extra/nvdriver/* ]]
+# the firmware nvdriver.conf asks for is the one NVIDIA's userspace brought
+firmware=/usr/lib/firmware/nvidia/$(sed -n 's/^options .* ga10x_gsp_rm=\([^ ]*\).*/\1/p' "$conf/nvdriver.conf")
+[[ -s $firmware/gsp_ga10x.bin && -s $firmware/ucodes_ga10x.bin ]]
+# suspend keeps video memory, & not in a file, as systemd-sleep may not write one
+[[ $open == *"extra/nvidia/nvidia.ko NVreg_UseKernelSuspendNotifiers=1 NVreg_PreserveVideoMemoryAllocations=1"* ]]
+[[ -z $(grep -rE '^options .*TemporaryFilePath' /usr/lib/modprobe.d "$conf") ]]
+for w in suspend/nvidia-suspend suspend/nvidia-resume hibernate/nvidia-hibernate hibernate/nvidia-resume; do
+    [[ -L $sd/system/systemd-${w%/*}.service.wants/${w#*/}.service && -f $sd/system/${w#*/}.service ]]
+done
+[[ -x $sd/system-sleep/nvidia && -x /usr/bin/nvidia-sleep.sh && -s /usr/share/doc/nvidia-sysext/LICENSE.nvidia ]]

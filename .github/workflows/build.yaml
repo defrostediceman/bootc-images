@@ -48,16 +48,14 @@ jobs:
       packages: write
     env:
       CAN_SIGN: ${{ secrets.SIGNING_PRIVATE_KEY != '' }}
-      CAN_SIGN_MODULES: ${{ secrets.MOK_PRIVATE_KEY != '' && secrets.MOK_CERT_DER != '' }}
-      CAN_SIGN_EXTENSIONS: ${{ secrets.EXT_SIGNING_KEY != '' }}
+      CAN_SIGN_MODULES: ${{ secrets.MOK_PRIVATE_KEY != '' }}
     steps:
       - uses: defrostediceman/actions/checkout@main
       # Ubuntu's own podman is too old for heredocs in a Containerfile.
       - uses: defrostediceman/actions/setup-podman@main
         with:
           version: "6"
-      # Only a pull request may build with no certificate for extensions: what is published needs one
-      - run: just build ${{ github.event_name == 'pull_request' && '--build-arg EXTENSION_CERTS=optional' || '' }}
+      - run: just build
       - run: just build-workstation
       - run: just workstation-check
       # The arm64 runners have no KVM.
@@ -67,53 +65,51 @@ jobs:
           sudo apt-get -qq install -y --no-install-recommends ovmf qemu-system-x86 >/dev/null
           sudo chmod 666 /dev/kvm
           just test
-      # The nvidia sysext, for this build's kernel: x86-64 only, as NVIDIA's driver is. One already published for the
-      # kernel & the sources is taken as it is, as a version is never published twice
+      # The nvidia sysext for this build's kernel: x86-64 only, as NVIDIA's driver is. One that is published & made of the
+      # same is only booted
       - if: matrix.arch == 'amd64'
         id: nvidia
+        run: |
+          just nvidia-fetch
+          if [ -e output/nvidia.raw ]; then
+              just test-workstation output/nvidia.raw keys/extension.crt nvidia/extensions/nvidia/test
+              mkdir -p nvidia/output && touch nvidia/output/published
+          else echo "build=true" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.nvidia.outputs.build
         env:
           MOK_PRIVATE_KEY: ${{ secrets.MOK_PRIVATE_KEY }}
-          MOK_CERT_DER: ${{ secrets.MOK_CERT_DER }}
         run: |
-          just nvidia-reuse "$RUNNER_TEMP/nvidia"
-          if compgen -G "$RUNNER_TEMP/nvidia/nvidia-*.raw"; then echo "reused=true" >> "$GITHUB_OUTPUT"; else just nvidia-tree "$RUNNER_TEMP/nvidia"; fi
-      - if: matrix.arch == 'amd64' && steps.nvidia.outputs.reused != 'true'
-        env:
-          EXT_SIGNING_KEY: ${{ secrets.EXT_SIGNING_KEY }}
-        run: just nvidia-pack "$RUNNER_TEMP/nvidia"
+          trap 'rm -f nvidia/mok.key' EXIT
+          [ -z "$MOK_PRIVATE_KEY" ] || (umask 077 && base64 -d <<< "$MOK_PRIVATE_KEY" > nvidia/mok.key)
+          just nvidia build
+      # This runs what is in the sysext, as root. So only where there are no keys: on main it runs in the VM alone
+      - if: steps.nvidia.outputs.build && env.CAN_SIGN_MODULES != 'true'
+        run: just nvidia test
+      - if: steps.nvidia.outputs.build
+        run: just workstation=localhost/fedora-bootc-workstation boot nvidia
+      # There is always one, if only to say that it is published. So if it is lost, the job publish stops
       - if: matrix.arch == 'amd64'
-        run: just nvidia-test "$RUNNER_TEMP"/nvidia/nvidia-*.raw "$RUNNER_TEMP/nvidia/verity.crt"
-      # the workstation boots, & the nvidia sysext of the base's kernel merges on it
-      - if: matrix.arch == 'amd64'
-        run: just test-workstation "$RUNNER_TEMP"/nvidia/nvidia-*.raw "$RUNNER_TEMP/nvidia/verity.crt"
-      # a machine's confext, as a sealed install gets one: a user, & its password from a credential
-      - id: confext
-        if: matrix.arch == 'amd64'
-        uses: defrostediceman/actions/ext@main
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          kind: confext
-          name: test-user
-          version: "1"
-          tree: ${{ github.workspace }}/tests/confext
-          id: fedora
-          version-id: "45"
-          file: test-user.raw
-          out: ${{ runner.temp }}/confext
-          key: ${{ secrets.EXT_SIGNING_KEY }}
-          cert: fedora/system-files/usr/lib/verity.d/novatron-ext.crt
-          test: ${{ env.CAN_SIGN_EXTENSIONS != 'true' }}
+          name: nvidia
+          path: nvidia/output
+          retention-days: 30 # as long as a job can be run again
+      # a machine's confext, as a sealed install gets one, signed with a key made for this
+      - if: matrix.arch == 'amd64'
+        working-directory: tests
+        run: |
+          just ext keygen
+          just ext build test-user
+          just ext sign test-user
       # the base & the workstation sealed with a UKI signed with the MOK (a test key's in a pull request), each
       # booted with Secure Boot & the confext: amd64 only, as the arm64 runners have no KVM
       - env:
           MOK_PRIVATE_KEY: ${{ secrets.MOK_PRIVATE_KEY }}
-          MOK_CERT_DER: ${{ secrets.MOK_CERT_DER }}
           PCR_PRIVATE_KEY: ${{ secrets.PCR_PRIVATE_KEY }}
-          CONFEXT: ${{ steps.confext.outputs.image }}
-          CONFEXT_CERT: ${{ steps.confext.outputs.cert }}
         run: |
           for name in workstation fedora; do
               just seal-uki "$name" "$RUNNER_TEMP/uki-$name"
-              [ "${{ matrix.arch }}" != amd64 ] || just test-uki "$name" "$RUNNER_TEMP/uki-$name/mok.der" "$CONFEXT" "$CONFEXT_CERT"
+              [ "${{ matrix.arch }}" != amd64 ] || just test-uki "$name" "$RUNNER_TEMP/uki-$name/mok.der" tests/output/test-user-x86-64/test-user.raw tests/keys/extension.crt
           done
       # Nothing is pushed until it can be signed.
       - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true'
@@ -121,15 +117,8 @@ jobs:
           TOKEN: ${{ github.token }}
         # as the justfile runs root's podman, without this user's XDG_RUNTIME_DIR, so the login is where its push looks
         run: sudo env -u XDG_RUNTIME_DIR podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
-      # nor a sysext whose modules a test key signed
-      - if: matrix.arch == 'amd64' && github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_MODULES == 'true' && env.CAN_SIGN_EXTENSIONS == 'true'
-        env:
-          MOK_CERT_DER: ${{ secrets.MOK_CERT_DER }}
-        run: just nvidia-push "$RUNNER_TEMP"/nvidia/nvidia-*.raw "$GITHUB_SHA"
       # nor a UKI a test key signed
       - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_MODULES == 'true'
-        env:
-          MOK_CERT_DER: ${{ secrets.MOK_CERT_DER }}
         run: |
           just push workstation "$GITHUB_SHA" ${{ matrix.arch }}
           just push fedora "$GITHUB_SHA" ${{ matrix.arch }}
@@ -152,19 +141,28 @@ jobs:
       packages: write
     steps:
       - uses: defrostediceman/actions/checkout@main
+      - uses: defrostediceman/actions/setup-podman@main
+        with:
+          version: "6"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nvidia
+          path: nvidia/output
       - env:
           TOKEN: ${{ github.token }}
-          KEY: ${{ secrets.SIGNING_PRIVATE_KEY }}
+          EXTENSION_KEY: ${{ secrets.EXT_SIGNING_KEY }}
+          REGISTRY_KEY: ${{ secrets.SIGNING_PRIVATE_KEY }}
         run: |
-          [ -n "$KEY" ] || { echo "::warning::not published: the SIGNING_PRIVATE_KEY secret is not set"; exit 0; }
-          trap 'rm -f "$RUNNER_TEMP/key"' EXIT
-          (umask 077; printf '%s\n' "$KEY" > "$RUNNER_TEMP/key")
+          [ -n "$REGISTRY_KEY" ] || { echo "::warning::not published: the SIGNING_PRIVATE_KEY secret is not set"; exit 0; }
           podman login ghcr.io -u "$GITHUB_ACTOR" --password-stdin <<<"$TOKEN"
-          # the nvidia sysext of the base's kernel first, so a machine never updates to a base whose sysext is missing
-          if skopeo inspect --raw "docker://ghcr.io/$GITHUB_REPOSITORY/fedora/sysext/nvidia:$GITHUB_SHA" > /dev/null 2>&1; then
-              just nvidia-publish "$GITHUB_SHA" "$RUNNER_TEMP/key"
-          else
-              echo "::warning::the nvidia sysext is not published: MOK_PRIVATE_KEY, MOK_CERT_DER or EXT_SIGNING_KEY is not set"
+          umask 077
+          printf '%s\n' "$EXTENSION_KEY" > keys/extension.key
+          printf '%s\n' "$REGISTRY_KEY" > keys/registry.key
+          # the nvidia sysext first, so a machine never updates to a kernel with no driver
+          if [ ! -e nvidia/output/published ]; then
+              ! grep TEST-KEY nvidia/output/nvidia-x86-64/files.txt || { echo "::error::a test key signed the driver's modules"; exit 1; }
+              version=$(just nvidia-version)
+              (cd nvidia && EXTENDAH_VERSION=$version just ext publish nvidia)
           fi
-          just publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"
-          just publish fedora "$GITHUB_SHA" "$RUNNER_TEMP/key"
+          just publish workstation "$GITHUB_SHA" keys/registry.key
+          just publish fedora "$GITHUB_SHA" keys/registry.key
