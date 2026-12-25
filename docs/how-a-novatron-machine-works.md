@@ -48,7 +48,7 @@ flowchart TB
   exists.
 
 The rule for where a setting goes: a **secure default belongs in the image**, in `/usr` (`/usr/lib/sysctl.d`,
-`/usr/lib/modprobe.d`, `/usr/share/novatron/firewall.nft`, `/usr/lib/bootc/kargs.d`...). A **machine's exception
+`/usr/lib/modprobe.d`, `/usr/share/novatron/firewall-defaults.nft`, `/usr/lib/bootc/kargs.d`...). A **machine's exception
 belongs in its confext**, in `/etc`, which systemd reads after `/usr` & so has the last word. Nothing is hand-placed
 in `/etc`: a machine with its confext removed is back to the image's defaults.
 
@@ -136,7 +136,8 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
 
 - the initramfs merges the confext & sysexts; `systemd-sysusers` makes the users with their password credentials;
   tmpfiles makes homes, keys & files;
-- `novatron-firewall.service` loads the nftables ruleset before the network comes up;
+- `novatron-firewall.service` loads the nftables ruleset before the network comes up: the image's defaults, then the
+  machine's rules, so a mistake in those leaves the defaults in force;
 - `novatron-growroot.service` grows the root partition & its file system (ext4 or XFS) to the end of the disk, if it is
   the last partition, so a small image can go on a big disk;
 - `shim-update`, `novatron-uki-addons` & `registry-login` run; `stowah.service` syncs what `/etc/stowah/config.toml` lists;
@@ -155,8 +156,8 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
 - **Extensions & apps.** `stowah.timer` runs `stowah sync` daily, & `stowah.service` at boot. `stowah status` shows each
   item, `stowah rollback confext.NAME` goes back a version. Before rebooting into a new kernel,
   `stowah fetch --kernel K` puts that kernel's NVIDIA sysext in place. A confext item's `check` can reload what it
-  changed, such as `systemctl reload novatron-firewall` or `systemctl reload novatron-uki-addons`, so most confext
-  changes need no reboot.
+  changed, such as `systemctl reload-or-restart novatron-firewall` or `systemctl reload novatron-uki-addons`, so most
+  confext changes need no reboot.
 - **The images themselves.** `.github/workflows/build.yaml` builds both images on amd64 & arm64, boots the amd64 ones
   in QEMU with Secure Boot (`just test`, `just test-uki`, `just test-workstation`), seals them (`just seal-uki`) & on
   `main` publishes the nvidia sysext of their kernel first, then the sealed images (`just publish`: signed with sigstore at a
@@ -175,7 +176,7 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
 
 | What | In the image | A machine overrides it with |
 |---|---|---|
-| Firewall | `novatron-firewall.service`, `/usr/share/novatron/firewall.nft`: inbound policy drop; replies, loopback, ICMP & IGMP, DHCP, SSH & container/VM links allowed; forward & outbound left alone | `/etc/novatron/firewall.d/*.nft`, such as `add rule inet novatron machine tcp dport 8123 accept` (an image adds to `/usr/share/novatron/firewall.d`, as the workstation does for mDNS) |
+| Firewall | `novatron-firewall.service`, `/usr/share/novatron/firewall-defaults.nft`: inbound policy drop; replies, loopback, ICMP & IGMP, DHCP, SSH & container/VM links allowed; forward & outbound left alone | `/etc/novatron/firewall.d/*.nft`, such as `add rule inet novatron machine tcp dport 8123 accept`, or `drop` to shut one, SSH's too (an image adds to `/usr/share/novatron/firewall.d`, as the workstation does for mDNS) |
 | sysctls | `/usr/lib/sysctl.d/60-novatron-hardening.conf`: pointers & `dmesg` hidden, no unprivileged BPF or perf, no SysRq or kexec, ptrace scope 1, FIFO/file protections, no redirects or source routing | a later file in `/etc/sysctl.d`, such as a router's redirects |
 | Kernel arguments | `/usr/lib/bootc/kargs.d/10-hardening.toml`, sealed in the UKI: `init_on_alloc=1`, `slab_nomerge`, `randomize_kstack_offset=on`, `vsyscall=none`, `page_alloc.shuffle=1` | cannot be removed; more come from signed add-ons named in `/etc/novatron/uki-addons`, & a new argument is a new line in `fedora/uki-addons.conf` |
 | Modules | `/usr/lib/modprobe.d/60-novatron-blacklist.conf`: rare protocols, FireWire, rare filesystems, test drivers | `/etc/modprobe.d/60-novatron-blacklist.conf` (replaces it) or an earlier-named file with `install MOD /sbin/modprobe --ignore-install MOD` |

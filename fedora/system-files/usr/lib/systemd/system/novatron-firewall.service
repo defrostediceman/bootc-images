@@ -8,6 +8,9 @@ After=local-fs.target systemd-confext.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# The defaults on their own first: nft loads all it is given or nothing, so with a mistake in the machine's rules only the
+# second line fails, & the defaults stay
+ExecStart=/usr/sbin/nft -f /usr/share/novatron/firewall-defaults.nft
 ExecStart=/usr/sbin/nft -f /usr/share/novatron/firewall.nft
 ExecReload=/usr/sbin/nft -f /usr/share/novatron/firewall.nft
 ExecStop=/usr/sbin/nft delete table inet novatron
