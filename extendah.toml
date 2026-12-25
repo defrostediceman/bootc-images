@@ -1,0 +1,53 @@
+# novatron's sysexts, but nvidia. `just ext build bench` builds one: see README.md, & extendah's for each setting
+base = "ghcr.io/defrostediceman/novatron/fedora/server:45"
+registry = "ghcr.io/defrostediceman/novatron/fedora/sysext"
+tag = "next" # machines read 45, so nothing that is published as next reaches one. README.md says so too, under "The tag"
+
+# ---- Our own projects: a version here is a release there. Renovate raises it. To hold one, delete the comment behind it ----
+
+# Containers from OCI images, with systemd-nspawn
+[sysext.crampon]
+version = "0.10.0" # defrostediceman/crampon
+
+# Virtual machines & containers. For machines it needs the QEMU of the cockpit sysext
+[sysext.spawnah]
+version = "0.19.22" # defrostediceman/spawnah
+
+# Fedora's Cockpit with our machined & nftables pages. The second line is what those need: QEMU, & virtual TPMs & shared
+# folders for its guests
+[sysext.cockpit]
+version = "0.20.2" # defrostediceman/cockpit-machined
+packages = [
+    "cockpit-ws", "cockpit-bridge", "cockpit-system", "cockpit-storaged", "cockpit-podman",
+    "qemu-kvm-core", "qemu-device-display-virtio-vga", "swtpm-tools", "virtiofsd",
+]
+
+# ---- Fedora's packages ----
+
+# A hardware bench: phones & boards over USB, & SD cards through a USB-SD-Mux
+[sysext.bench]
+packages = ["android-tools", "python3-usbsdmux"]
+
+# Real hardware: the server image has no firmware
+[sysext.firmware]
+packages = ["amd-gpu-firmware", "intel-gpu-firmware", "iwlwifi-mvm-firmware", "linux-firmware", "realtek-firmware"]
+
+# Real hardware: network cards & SFP modules, PCI devices, the board & interrupts
+[sysext.hardware]
+packages = ["dmidecode", "ethtool", "irqbalance", "pciutils"]
+
+# A router's tools, & a Wi-Fi access point's or client's
+[sysext.network]
+packages = ["dnsmasq", "hostapd", "iproute-tc", "iw", "tcpdump", "wireguard-tools", "wireless-regdb", "wpa_supplicant"]
+
+# Homebrew, & the git & tar it needs
+[sysext.homebrew]
+packages = ["git-core", "tar"]
+restart = ["homebrew-setup.service"] # puts it in /home/linuxbrew when it is first merged
+
+# ---- For the workstation image alone ----
+
+# Files, Disks, Ghostty, Firefox Beta & GNOME's extensions
+[sysext.workstation]
+base = "ghcr.io/defrostediceman/novatron/fedora/workstation:45"
+os = "novatron-workstation 45"

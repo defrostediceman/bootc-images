@@ -1,10 +1,20 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": ["config:recommended", ":semanticCommits"],
+  "customManagers": [
+    {
+      "description": "extendah.toml: a version follows the releases of the project in the comment behind it",
+      "customType": "regex",
+      "managerFilePatterns": ["/^extendah\\.toml$/"],
+      "matchStrings": ["version = \"(?<currentValue>[^\"]+)\" # (?<depName>[\\w.-]+/[\\w.-]+)"],
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    }
+  ],
   "packageRules": [
     {
       "description": "Fedora 45 stays 45: follow its digest, never the next release",
-      "matchPackageNames": ["quay.io/fedora/fedora-bootc"],
+      "matchPackageNames": ["quay.io/fedora/fedora-bootc", "quay.io/fedora/fedora"],
       "matchUpdateTypes": ["major", "minor"],
       "enabled": false
     },
@@ -16,6 +26,13 @@
       "automerge": true,
       "automergeType": "pr",
       "prPriority": 10
+    },
+    {
+      "description": "our own projects: take each release as it comes. Renovate merges it, & only once every check is green: GitHub's auto-merge would wait for the required ones alone, & the sysexts' aren't",
+      "matchFileNames": ["extendah.toml"],
+      "automerge": true,
+      "platformAutomerge": false,
+      "assignees": ["defrostediceman"]
     }
   ]
 }

@@ -1072,38 +1072,6 @@ nvidia out="output/nvidia":
     {{ just_executable() }} --justfile {{ justfile() }} nvidia-pack "{{ out }}"
     {{ just_executable() }} --justfile {{ justfile() }} nvidia-test "{{ out }}/nvidia-$(< "{{ out }}/version")-x86-64.raw" "{{ out }}/verity.crt"
 
-# The image the sysext NAME of packages is built on, & merges on: the workstation's is the workstation, the others' the base
-_sysext-base name:
-    @if [[ "{{ name }}" == workstation ]]; then echo {{ WORKSTATION_IMAGE }}; else echo {{ TEST_IMAGE }}; fi
-
-# Build the tree of sysexts/NAME, a sysext of packages, for its built base into OUT/tree, its version into OUT/version
-# & the base's SELinux file contexts into OUT/file_contexts:
-# a hash of its packages, its base's & sysexts/NAME/
-sysext-tree name out:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    base=$({{ just_executable() }} --justfile {{ justfile() }} _sysext-base "{{ name }}")
-    built=$(mktemp -d -p "${TMPDIR:-/var/tmp}")
-    trap '{{ podman }} run --rm -v "$built:/b" --security-opt label=disable quay.io/fedora/fedora:45 rm -rf /b/usr /b/packages; rmdir -- "$built"' EXIT
-    rm -rf -- "{{ out }}/tree"
-    mkdir -p "{{ out }}/tree"
-    # a sysext of Fedora packages alone is a list of them, built by the shared recipe
-    if [[ -e sysexts/{{ name }}/packages ]]; then file=sysexts/packages.Containerfile; else file=sysexts/{{ name }}/Containerfile; fi
-    {{ podman }} build --pull=newer --build-arg BASE="$base" --build-arg NAME="{{ name }}" --output type=local,dest="$built" \
-        -f "$file" .
-    # through tar, so the tree is the caller's, as the packer reads it
-    {{ podman }} run --rm -v "$built:/b:ro" --security-opt label=disable quay.io/fedora/fedora:45 tar -C /b -c usr | tar -x -C "{{ out }}/tree"
-    src=$({ (cd "sysexts/{{ name }}" && find . \( -type f -o -type l \) | LC_ALL=C sort | while read -r f; do
-        stat -c '%n %a' "$f"
-        if [[ -L $f ]]; then readlink "$f"; else cat "$f"; fi
-    done); [[ ! -e sysexts/{{ name }}/packages ]] || cat sysexts/packages.Containerfile; } | sha256sum)
-    # the base's SELinux file contexts label it, with any module the base carries for it (cockpit's, say)
-    {{ podman }} run --rm "$base" cat /etc/selinux/targeted/contexts/files/file_contexts > "{{ out }}/file_contexts"
-    # its base's packages too: one built on another base is another version
-    { echo "$src"; {{ podman }} run --rm -v "$built:/b:ro" --security-opt label=disable quay.io/fedora/fedora:45 cat /b/packages
-        {{ podman }} run --rm "$base" rpm -qa | LC_ALL=C sort; } |
-        sha256sum | cut -c1-12 > "{{ out }}/version"
-
 # Sign RAW, an extension image, with EXT_SIGNING_KEY for the certificate the base trusts, else for one made for this build;
 # the certificate goes to OUT/verity.crt
 [private]
@@ -1126,276 +1094,18 @@ _ext-sign raw out:
     EXT_SIGNING_KEY=$key EXT_CERT=$cert {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-sign "{{ raw }}"
     cp "$cert" "{{ out }}/verity.crt"
 
-# Pack OUT/tree as OUT/NAME-<version>-<arch>.raw, signed by _ext-sign
-sysext-pack name out:
+# extendah, at the commit CI uses: `just ext build bench`, `just ext test bench`
+[no-cd]
+ext *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    d=$({{ just_executable() }} --justfile {{ justfile() }} _actions)
-    v=$(< "{{ out }}/version")
-    case $(uname -m) in x86_64) arch=x86-64 ;; aarch64) arch=arm64 ;; *) echo "no sysext for $(uname -m)" >&2; exit 1 ;; esac
-    rm -f "{{ out }}/{{ name }}"-*.raw
-    # userspace only: it merges on any Fedora 45 base, whatever its kernel. sysexts/NAME/ext can change id, the image it is
-    # for, & set reload=1 & restart=UNITS, what systemd does as it merges at runtime
-    id=fedora reload= restart=
-    [[ ! -e sysexts/{{ name }}/ext ]] || . "sysexts/{{ name }}/ext"
-    EXT_NAME={{ name }} EXT_VERSION=$v EXT_TREE="{{ out }}/tree" EXT_ARCH=$arch EXT_ID=$id EXT_VERSION_ID=45 \
-        EXT_RELOAD_MANAGER=$reload EXT_RESTART_UNITS=$restart EXT_FILE_CONTEXTS="{{ out }}/file_contexts" \
-        env -u EXT_SIGNING_KEY {{ just_executable() }} --justfile "$d/just/shared.just" --working-directory . ext-build "{{ out }}"
-    {{ just_executable() }} --justfile {{ justfile() }} _ext-sign "{{ out }}/{{ name }}-$v-$arch.raw" "{{ out }}"
+    ref=$(grep -ohP 'defrostediceman/extendah@\K\w+' {{ quote(justfile_directory()) }}/.github/workflows/*.yaml | sort -u)
+    file={{ quote(cache_directory()) }}/extendah/$ref.just
+    [[ -s $file ]] || { curl -fsSL --create-dirs -o "$file.new" "https://raw.githubusercontent.com/defrostediceman/extendah/$ref/extendah.just" && mv "$file.new" "$file"; }
+    exec {{ quote(just_executable()) }} -f "$file" -d . {{ args }}
 
-# Build, pack & check the workstation sysext for the built workstation into OUT
-workstation-sysext out="output/workstation":
-    {{ just_executable() }} --justfile {{ justfile() }} sysext-tree workstation "{{ out }}"
-    {{ just_executable() }} --justfile {{ justfile() }} sysext-pack workstation "{{ out }}"
-    {{ just_executable() }} --justfile {{ justfile() }} sysext-test workstation "{{ out }}"/workstation-*.raw "{{ out }}/verity.crt"
-
-# Install the built image, trusting CERT, to a disk & boot it in a VM. Put RAW, the homebrew sysext, in /var/lib/extensions
-# & check over SSH that it merges at runtime, with Homebrew in place before the refresh returns, that brew updates &
-# stowah installs a formula with it; then that it merges at boot & all still runs.
-test-homebrew raw cert:
-    #!/usr/bin/env bash
-    # shellcheck disable=SC2016
-    set -euo pipefail
-
-    read -r -d '' lib << 'EOF' || true
-    fail=0
-    check() {
-        local what=$1
-        shift
-        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
-            echo "FAIL $what"
-            sed 's/^/       /' /tmp/out
-            fail=1
-        fi
-    }
-    settled() {
-        systemctl is-system-running --wait
-        local failed
-        failed=$(systemctl --failed --no-legend --plain)
-        echo "$failed"
-        [[ -z $failed ]]
-    }
-    EOF
-
-    read -r -d '' runtime << 'EOF' || true
-    check "no failed units before" settled
-    check "it merges at runtime, & Homebrew is in place when the refresh returns" bash -c 'systemd-sysext refresh && test -e /usr/lib/extension-release.d/extension-release.homebrew && [ "$(cd / && runuser -u linuxbrew -- git -C /home/linuxbrew/.linuxbrew/Homebrew rev-parse HEAD)" = "$COMMIT" ]'
-    check "homebrew-setup made its user & prefix" bash -c '[ "$(systemctl show -P Result homebrew-setup)" = success ] && [ "$(stat -c "%U %G %a" /home/linuxbrew/.linuxbrew)" = "linuxbrew linuxbrew 755" ]'
-    useradd -m tester
-    check "brew runs for a user, from a login shell" bash -c 'runuser -l tester -c "brew --version" | grep "^Homebrew "'
-    check "& as linuxbrew" bash -c 'cd / && runuser -u linuxbrew -- /home/linuxbrew/.linuxbrew/bin/brew --version | grep "^Homebrew "'
-    check "root's brew updates it, as linuxbrew" bash -c 'cd /root && /usr/bin/brew update'
-    printf '%s\n' 'brew "hello"' > /etc/Brewfile
-    mkdir -p /etc/stowah
-    printf '%s\n' '[brew.tools]' 'file = "/etc/Brewfile"' 'user = "linuxbrew"' > /etc/stowah/config.toml
-    check "stowah installs a formula" stowah sync
-    check "every user finds it, after the system's tools" bash -c 'runuser -l tester -c "command -v hello && hello" | tee /dev/stderr | grep -qx "Hello, world!" && runuser -l tester -c "echo \$PATH" | grep -q ":/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin$"'
-    check "& root, from a login shell, as run0 --via-shell gives it" bash -c 'bash -lc "hello" | grep -qx "Hello, world!"'
-    check "it was poured from a bottle" bash -c 'cd / && runuser -u linuxbrew -- /home/linuxbrew/.linuxbrew/bin/brew info --json=v2 hello | grep -q "\"poured_from_bottle\": *true"'
-    check "a user looks things up from linuxbrew's index, with no lock of the prefix" bash -c 'out=$(runuser -l tester -c "cd ~ && brew search hello && brew list && brew desc hello && brew outdated" 2>&1); echo "$out" >&2; ! grep -q "Permission denied" <<< "$out" && grep -qx hello <<< "$out"'
-    check "no failed units after" settled
-    EOF
-
-    read -r -d '' at_boot << 'EOF' || true
-    check "no failed units" settled
-    check "the sysext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-sysext-sysroot.service | grep -q homebrew && test -e /usr/lib/extension-release.d/extension-release.homebrew'
-    check "homebrew-setup skips the Homebrew already in place" bash -c '[ "$(systemctl show -P ConditionResult homebrew-setup)" = no ] && cd / && runuser -u linuxbrew -- git -C /home/linuxbrew/.linuxbrew/Homebrew describe --tags'
-    check "brew & what it installed still run" bash -c 'runuser -l tester -c "brew --version && hello" | grep -qx "Hello, world!"'
-    EOF
-
-    image=$TEST_IMAGE port=${PORT:-2222}
-    commit=$(sed -n 's/^ARG BREW_COMMIT=//p' sysexts/homebrew/Containerfile)
-    work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" boot.XXXXXX)
-    tested=${TEST_IMAGE%:*}-homebrew-test:${TEST_IMAGE##*:}
-    vm=
-    cleanup() {
-        [[ -z $vm ]] || kill "$vm" 2> /dev/null || true
-        sudo env -u XDG_RUNTIME_DIR podman rmi -f "$tested" > /dev/null 2>&1 || true
-        sudo rm -rf "${work:?}"
-    }
-    trap cleanup EXIT
-
-    # the image, trusting CERT, in the initramfs too, as a machine's image adds its own
-    mkdir "$work/derived" && cp "{{ cert }}" "$work/derived/test.crt"
-    printf '%s\n' "FROM $image" "COPY test.crt /usr/lib/verity.d/test.crt" "RUN <<'X'" "set -euo pipefail" \
-        'kver=$(ls /usr/lib/modules)' 'dracut --force --no-hostonly --kver "$kver" "/usr/lib/modules/$kver/initramfs.img"' X > "$work/derived/Containerfile"
-    sudo env -u XDG_RUNTIME_DIR podman build -q --cap-add=all --device /dev/fuse --security-opt label=disable -t "$tested" "$work/derived" > /dev/null
-    ssh-keygen -q -t ed25519 -N '' -f "$work/key"
-    truncate -s 10G "$work/disk.raw"
-    sudo env -u XDG_RUNTIME_DIR podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
-        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "$tested" \
-        bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check \
-        --root-ssh-authorized-keys /work/key.pub --karg console=ttyS0,115200n8 --via-loopback /work/disk.raw
-    [[ -O $work/disk.raw ]] || { echo "boot: bootc replaced $work/disk.raw" >&2; exit 1; }
-
-    code=/usr/share/edk2/ovmf/OVMF_CODE_4M.qcow2 vars=/usr/share/edk2/ovmf/OVMF_VARS_4M.qcow2 format=qcow2
-    [[ -e $code ]] || code=/usr/share/OVMF/OVMF_CODE_4M.fd vars=/usr/share/OVMF/OVMF_VARS_4M.fd format=raw
-    cp "$vars" "$work/vars"
-    start() {
-        qemu-system-x86_64 -machine q35,accel=kvm -cpu host -smp 2 -m 2048 -display none -serial "file:$work/console" \
-            -drive "if=pflash,format=$format,readonly=on,file=$code" -drive "if=pflash,format=$format,file=$work/vars" \
-            -drive if=virtio,format=raw,file="$work/disk.raw" -device virtio-rng-pci \
-            -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22" &
-        vm=$!
-    }
-    run() {
-        ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
-            -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
-            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
-    }
-    up() {
-        for ((i = 0; i < 90; i++)); do
-            run true 2> /dev/null && return
-            kill -0 "$vm" && sleep 2
-        done
-        tail -n 60 "$work/console"
-        echo "boot: no SSH after three minutes" >&2
-        exit 1
-    }
-    checks() {
-        printf '%s\n' "$lib" "export COMMIT=$commit" "$1" 'exit "$fail"' | run bash -s || {
-            run journalctl -b -p warning --no-pager | tail -n 40
-            exit 1
-        }
-    }
-    start
-    up
-    run 'mkdir -p /var/lib/extensions && cat > /var/lib/extensions/homebrew.raw' < "{{ raw }}"
-    checks "$runtime"
-    run systemctl poweroff || true
-    wait "$vm"
-    start
-    up
-    checks "$at_boot"
-
-# Check RAW, the sysext NAME, on its built base, in a container: it merges only once CERT is trusted, on any Fedora 45
-# kernel, it is labelled, its programs find their libraries, & sysexts/NAME/test passes. One for the workstation is
-# refused by the plain base
-sysext-test name raw cert:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    raw=$(realpath -e -- "{{ raw }}") cert=$(realpath -e -- "{{ cert }}") dir=$(realpath -e -- "sysexts/{{ name }}")
-    [[ -s $dir/test ]] || { echo "sysexts/{{ name }} has no test" >&2; exit 1; }
-    id=fedora reload= restart=
-    [[ ! -e $dir/ext ]] || . "$dir/ext"
-    base=$({{ just_executable() }} --justfile {{ justfile() }} _sysext-base "{{ name }}")
-    inside() {
-        {{ podman }} run --rm --privileged --security-opt label=disable --tmpfs /run -v /dev:/dev -v "$raw:/ext.raw:ro" \
-            -v "$cert:/verity.crt:ro" -v "$dir:/sysext:ro" -e NAME={{ name }} -e ID="$id" "$1" bash -euo pipefail -c "$2"
-    }
-    inside "$base" '
-        fail() { echo "FAIL $*" >&2; exit 1; }
-        # systemd-sysext mounts in a namespace of its own, & its /usr must reach this one
-        mount --make-rshared /
-        # only the certificate it is signed for is trusted: hide those the image ships, such as the real one
-        for d in /usr/lib/verity.d /etc/verity.d; do [[ ! -d $d ]] || mount -t tmpfs none "$d"; done
-        rel=/usr/lib/extension-release.d/extension-release.$NAME
-        mkdir -p /run/extensions
-        ln -s /ext.raw "/run/extensions/$NAME.raw"
-        systemd-sysext merge --no-reload > /dev/null 2>&1 || true
-        [[ ! -e $rel ]] || fail "it merges with no certificate trusted"
-        install -D -m 0644 /verity.crt /run/verity.d/test.crt
-        # no manager to reload in a container
-        systemd-sysext refresh --no-reload
-        [[ -e $rel ]] || fail "it does not merge once its certificate is trusted"
-        grep -qx "ID=$ID" "$rel" && grep -qx VERSION_ID=45 "$rel" && ! grep -q ^SYSEXT_LEVEL= "$rel" ||
-            fail "it is not for every Fedora 45 kernel of $ID: $(tr "\n" " " < "$rel")"
-        mnt=$(mktemp -d)
-        systemd-dissect --image-policy=root=signed+absent:usr=signed+absent --mount --read-only /ext.raw "$mnt"
-        bad=$(find "$mnt" -printf "%Z %P\n" | grep -m1 -E "^\?|:unlabeled_t:" || true)
-        systemd-dissect --umount "$mnt"
-        [[ -z $bad ]] || fail "unlabelled: $bad"
-        missing=$(systemd-dissect --image-policy="*" --list /ext.raw | sed "s|^/||" | grep -E "^(usr|opt)/" | while read -r f; do
-            [[ -f /$f && ! -L /$f && $(head -c4 "/$f" | od -An -c | tr -d " ") == 177ELF ]] || continue
-            # a program'"'"'s own libraries, in its directory under /usr/lib, are found there
-            app=$(sed -nE "s|^(usr/lib(64)?/[^/]+)/.+|/\1|p" <<< "$f")
-            LD_LIBRARY_PATH=$app ldd "/$f" 2> /dev/null | sed -n "s|^\t*\(.*\) => not found|/$f: \1|p"
-        done)
-        [[ -z $missing ]] || fail "libraries not found: $missing"
-        bash -euo pipefail -x /sysext/test > /tmp/out 2>&1 || { cat /tmp/out; fail "sysexts/$NAME/test"; }
-        echo "ok   $NAME sysext: signed, labelled, merges on any Fedora 45 kernel, its programs find their libraries & its test passes"
-    '
-    [[ $id != fedora ]] || exit 0
-    inside {{ TEST_IMAGE }} '
-        mount --make-rshared /
-        mkdir -p /run/extensions
-        ln -s /ext.raw "/run/extensions/$NAME.raw"
-        install -D -m 0644 /verity.crt /run/verity.d/test.crt
-        out=$(systemd-sysext merge --no-reload 2>&1 || true)
-        if [[ -e /usr/lib/extension-release.d/extension-release.$NAME ]]; then echo "FAIL it merges on the plain base" >&2; exit 1; fi
-        grep -qE "incompatible|No extensions found" <<< "$out" || { echo "FAIL not refused as incompatible: $out" >&2; exit 1; }
-        echo "ok   $NAME sysext: refused on the plain base"
-    '
-
-# The sysexts of sysexts/, but nvidia, which is made for one kernel; SYSEXTS names fewer
-sysext-names:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    names=(${SYSEXTS:-})
-    (( ${#names[@]} )) || for d in sysexts/*/; do n=${d#sysexts/} n=${n%/}; [[ $n == nvidia ]] || names+=("$n"); done
-    # it names a repository & a file too, which are read back
-    for n in "${names[@]}"; do [[ $n =~ ^[a-z]+$ ]] || { echo "a sysext's name is lowercase letters only: $n" >&2; exit 1; }; done
-    printf '%s\n' "${names[@]}"
-
-# All of them, for CI: their trees into OUT/NAME, at once, with no key in reach of what the packages run
-sysexts-trees out:
-    @{{ just_executable() }} --justfile {{ justfile() }} _each "{{ out }}" sysext-tree
-
-# then packed & signed, one by one
-sysexts-pack out:
-    @names=$({{ just_executable() }} --justfile {{ justfile() }} sysext-names); for n in $names; do {{ just_executable() }} --justfile {{ justfile() }} sysext-pack "$n" "{{ out }}/$n"; done
-
-# then checked
-sysexts-test out:
-    @{{ just_executable() }} --justfile {{ justfile() }} _each "{{ out }}" _sysext-test-in
-
-[private]
-_sysext-test-in name out:
-    @{{ just_executable() }} --justfile {{ justfile() }} sysext-test "{{ name }}" "{{ out }}/{{ name }}"-*.raw "{{ out }}/verity.crt"
-
-# RECIPE NAME OUT/NAME for each sysext, three at a time, each one's output together & the failures last
-[private]
-_each out recipe:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    logs=$(mktemp -d)
-    trap 'rm -rf -- "$logs"' EXIT
-    list=$({{ just_executable() }} --justfile {{ justfile() }} sysext-names)
-    mapfile -t names <<< "$list"
-    printf '%s\n' "${names[@]}" | xargs -P 3 -I{} bash -c 'mkdir -p "$2/{}"; "$0" --justfile "$1" "$3" "{}" "$2/{}" > "$4/{}" 2>&1 && touch "$4/{}.ok"' \
-        {{ just_executable() }} {{ justfile() }} "{{ out }}" {{ recipe }} "$logs" || true
-    failed=()
-    for n in "${names[@]}"; do
-        echo "::group::{{ recipe }} $n"; cat "$logs/$n"; echo "::endgroup::"
-        [[ -e $logs/$n.ok ]] || failed+=("$n")
-    done
-    for n in "${failed[@]}"; do echo "::error::{{ recipe }} $n failed:"; tail -n 15 "$logs/$n"; done
-    (( ! ${#failed[@]} ))
-
-# What a change to the files on stdin needs built: `full`, or the sysexts of Fedora packages it touches, which the published
-# server image can test, or nothing for documents
-scope:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    names=()
-    while read -r f; do
-        case $f in
-            README.md | docs/* | LICENSE | renovate.json) ;;
-            sysexts/packages.Containerfile) for p in sysexts/*/packages; do n=${p%/packages}; names+=("${n##*/}"); done ;;
-            sysexts/*/*)
-                n=${f#sysexts/} n=${n%%/*}
-                [[ -e sysexts/$n/packages ]] || { echo full; exit; }
-                names+=("$n") ;;
-            *) echo full; exit ;;
-        esac
-    done
-    (( ! ${#names[@]} )) || printf '%s\n' "${names[@]}" | sort -u | xargs
-
-# Install the built image, trusting CERT, to a disk & boot it in a VM. Put RAW, the cockpit sysext, in /var/lib/extensions
-# & check over SSH that it merges at runtime & Cockpit answers; then that it merges at boot, Cockpit listens from the
-# start & logs a user in but not root, & that the novatron firewall still keeps port 9090 shut, with cockpit-nftables'
-# table beside it too, until a machine's rule opens it.
-test-cockpit raw cert:
+# Boot cockpit, homebrew or workstation, as `just ext build NAME` left it, in a VM of the published image
+boot name:
     #!/usr/bin/env bash
     # shellcheck disable=SC2016
     set -euo pipefail
@@ -1425,13 +1135,13 @@ test-cockpit raw cert:
     export -f login
     EOF
 
-    read -r -d '' runtime << 'EOF' || true
+    read -r -d '' cockpit_runtime << 'EOF' || true
     check "no failed units before" settled
     check "it merges at runtime" bash -c 'systemd-sysext refresh && test -e /usr/lib/extension-release.d/extension-release.cockpit'
     check "cockpit.socket starts & Cockpit answers" bash -c 'systemctl start cockpit.socket && curl -sfk https://localhost:9090/ | grep -qi cockpit'
     EOF
 
-    read -r -d '' at_boot << 'EOF' || true
+    read -r -d '' cockpit_at_boot << 'EOF' || true
     check "no failed units" settled
     check "the sysext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-sysext-sysroot.service | grep -q cockpit && test -e /usr/lib/extension-release.d/extension-release.cockpit'
     check "cockpit.socket is active from the start" systemctl is-active cockpit.socket
@@ -1454,25 +1164,68 @@ test-cockpit raw cert:
     check "& a reload of the novatron firewall leaves it" bash -c 'systemctl reload novatron-firewall && nft list table inet cockpit_nftables > /dev/null && systemctl reload cockpit-nftables && nft list chain inet novatron input | grep -q "policy drop;"'
     EOF
 
-    image=$TEST_IMAGE port=${PORT:-2222} web=${WEB_PORT:-9092}
-    work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" boot.XXXXXX)
-    tested=${TEST_IMAGE%:*}-cockpit-test:${TEST_IMAGE##*:}
+    read -r -d '' homebrew_runtime << 'EOF' || true
+    check "no failed units before" settled
+    check "it merges at runtime, & Homebrew is in place when the refresh returns" bash -c 'systemd-sysext refresh && test -e /usr/lib/extension-release.d/extension-release.homebrew && [ "$(cd / && runuser -u linuxbrew -- git -C /home/linuxbrew/.linuxbrew/Homebrew rev-parse HEAD)" = "$COMMIT" ]'
+    check "homebrew-setup made its user & prefix" bash -c '[ "$(systemctl show -P Result homebrew-setup)" = success ] && [ "$(stat -c "%U %G %a" /home/linuxbrew/.linuxbrew)" = "linuxbrew linuxbrew 755" ]'
+    useradd -m tester
+    check "brew runs for a user, from a login shell" bash -c 'runuser -l tester -c "brew --version" | grep "^Homebrew "'
+    check "& as linuxbrew" bash -c 'cd / && runuser -u linuxbrew -- /home/linuxbrew/.linuxbrew/bin/brew --version | grep "^Homebrew "'
+    check "root's brew updates it, as linuxbrew" bash -c 'cd /root && /usr/bin/brew update'
+    printf '%s\n' 'brew "hello"' > /etc/Brewfile
+    mkdir -p /etc/stowah
+    printf '%s\n' '[brew.tools]' 'file = "/etc/Brewfile"' 'user = "linuxbrew"' > /etc/stowah/config.toml
+    check "stowah installs a formula" stowah sync
+    check "every user finds it, after the system's tools" bash -c 'runuser -l tester -c "command -v hello && hello" | tee /dev/stderr | grep -qx "Hello, world!" && runuser -l tester -c "echo \$PATH" | grep -q ":/home/linuxbrew/.linuxbrew/bin:/home/linuxbrew/.linuxbrew/sbin$"'
+    check "& root, from a login shell, as run0 --via-shell gives it" bash -c 'bash -lc "hello" | grep -qx "Hello, world!"'
+    check "it was poured from a bottle" bash -c 'cd / && runuser -u linuxbrew -- /home/linuxbrew/.linuxbrew/bin/brew info --json=v2 hello | grep -q "\"poured_from_bottle\": *true"'
+    check "a user looks things up from linuxbrew's index, with no lock of the prefix" bash -c 'out=$(runuser -l tester -c "cd ~ && brew search hello && brew list && brew desc hello && brew outdated" 2>&1); echo "$out" >&2; ! grep -q "Permission denied" <<< "$out" && grep -qx hello <<< "$out"'
+    check "no failed units after" settled
+    EOF
+
+    read -r -d '' homebrew_at_boot << 'EOF' || true
+    check "no failed units" settled
+    check "the sysext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-sysext-sysroot.service | grep -q homebrew && test -e /usr/lib/extension-release.d/extension-release.homebrew'
+    check "homebrew-setup skips the Homebrew already in place" bash -c '[ "$(systemctl show -P ConditionResult homebrew-setup)" = no ] && cd / && runuser -u linuxbrew -- git -C /home/linuxbrew/.linuxbrew/Homebrew describe --tags'
+    check "brew & what it installed still run" bash -c 'runuser -l tester -c "brew --version && hello" | grep -qx "Hello, world!"'
+    EOF
+
+    name="{{ name }}" port=${PORT:-2222} web=${WEB_PORT:-9092}
+    just=("{{ just_executable() }}" -f "{{ justfile() }}") podman="{{ podman }}"
+    case $name in
+        cockpit) from="{{ image }}" runtime=$cockpit_runtime at_boot=$cockpit_at_boot ;;
+        homebrew) from="{{ image }}" runtime=$homebrew_runtime at_boot=$homebrew_at_boot ;;
+        workstation) from="{{ workstation }}" ;;
+        *) echo "boot: cockpit, homebrew or workstation, not $name" >&2; exit 1 ;;
+    esac
+    work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" boot.XXXXXX) tested=localhost/boot-$name
     vm=
     cleanup() {
         [[ -z $vm ]] || kill "$vm" 2> /dev/null || true
-        sudo env -u XDG_RUNTIME_DIR podman rmi -f "$tested" > /dev/null 2>&1 || true
+        $podman rmi -f "$tested" > /dev/null 2>&1 || true
         sudo rm -rf "${work:?}"
     }
     trap cleanup EXIT
 
-    # the image, trusting CERT, in the initramfs too, as a machine's image adds its own
-    mkdir "$work/derived" && cp "{{ cert }}" "$work/derived/test.crt"
-    printf '%s\n' "FROM $image" "COPY test.crt /usr/lib/verity.d/test.crt" "RUN <<'X'" "set -euo pipefail" \
-        'kver=$(ls /usr/lib/modules)' 'dracut --force --no-hostonly --kver "$kver" "/usr/lib/modules/$kver/initramfs.img"' X > "$work/derived/Containerfile"
-    sudo env -u XDG_RUNTIME_DIR podman build -q --cap-add=all --device /dev/fuse --security-opt label=disable -t "$tested" "$work/derived" > /dev/null
+    # a copy of it, signed with a key made for this
+    mkdir "$work/output" && cp -r "output/$name-x86-64" "$work/output/"
+    (cd "$work" && "${just[@]}" ext keygen > /dev/null && "${just[@]}" ext sign "$name")
+    raw=$(echo "$work"/output/*/*.raw) cert=$work/keys/extension.crt
+
+    # the published image without its UKI, which starts that image alone, as this one is changed
+    printf '%s\n' "FROM $from:{{ version }}" 'RUN rm -rf /boot/EFI' > "$work/Containerfile"
+    # trusting that key, in the initramfs too, as a machine's image adds its own. test-workstation adds it at runtime
+    [[ $name == workstation ]] || printf '%s\n' 'COPY keys/extension.crt /usr/lib/verity.d/test.crt' \
+        'RUN kver=$(ls /usr/lib/modules) && dracut --force --no-hostonly --kver "$kver" "/usr/lib/modules/$kver/initramfs.img"' >> "$work/Containerfile"
+    $podman build -q --pull=newer --cap-add=all --device /dev/fuse --security-opt label=disable -t "$tested" "$work" > /dev/null
+    if [[ $name == workstation ]]; then
+        TEST_IMAGE=$tested WORKSTATION_IMAGE=$tested "${just[@]}" test-workstation "$raw" "$cert"
+        exit
+    fi
+
     ssh-keygen -q -t ed25519 -N '' -f "$work/key"
     truncate -s 10G "$work/disk.raw"
-    sudo env -u XDG_RUNTIME_DIR podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
+    $podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
         -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$work:/work" "$tested" \
         bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check \
         --root-ssh-authorized-keys /work/key.pub --karg console=ttyS0,115200n8 --via-loopback /work/disk.raw
@@ -1487,13 +1240,6 @@ test-cockpit raw cert:
             -drive if=virtio,format=raw,file="$work/disk.raw" -device virtio-rng-pci \
             -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22,hostfwd=tcp:127.0.0.1:$web-:9090" &
         vm=$!
-    }
-    run() {
-        ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
-            -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
-            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
-    }
-    up() {
         for ((i = 0; i < 90; i++)); do
             run true 2> /dev/null && return
             kill -0 "$vm" && sleep 2
@@ -1502,8 +1248,14 @@ test-cockpit raw cert:
         echo "boot: no SSH after three minutes" >&2
         exit 1
     }
+    run() {
+        ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
+            -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
+            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
+    }
+    commit=$(sed -n 's/^ARG BREW_COMMIT=//p' extensions/homebrew/Containerfile)
     checks() {
-        printf '%s\n' "$lib" "$1" 'exit "$fail"' | run bash -s || {
+        printf '%s\n' "$lib" "export COMMIT=$commit" "$1" 'exit "$fail"' | run bash -s || {
             run journalctl -b -p warning --no-pager | tail -n 40
             exit 1
         }
@@ -1511,14 +1263,13 @@ test-cockpit raw cert:
     # from outside the machine, through its firewall
     reach() { [[ $(curl -sk -m 5 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$web/" || true) == 200 ]]; }
     start
-    up
-    run 'mkdir -p /var/lib/extensions && cat > /var/lib/extensions/cockpit.raw' < "{{ raw }}"
+    run "mkdir -p /var/lib/extensions && cat > /var/lib/extensions/$name.raw" < "$raw"
     checks "$runtime"
     run systemctl poweroff || true
     wait "$vm"
     start
-    up
     checks "$at_boot"
+    [[ $name == cockpit ]] || exit 0
     if reach; then echo "FAIL Cockpit is reachable from outside before a machine's rule lets it in" >&2; exit 1; fi
     echo "ok   from outside, the novatron firewall keeps 9090 shut, though cockpit-nftables' table accepts it"
     run 'mkdir -p /etc/novatron/firewall.d && echo "add rule inet novatron machine tcp dport 9090 accept" > /etc/novatron/firewall.d/cockpit.nft && systemctl reload novatron-firewall'
@@ -1546,12 +1297,14 @@ _actions:
 lint:
     #!/usr/bin/env bash
     set -euo pipefail
-    trap 'rm -f .test.sh .test-workstation.sh .test-homebrew.sh .test-cockpit.sh .checks-*.sh' EXIT
+    trap 'rm -f .test.sh .test-workstation.sh .boot.sh .checks-*.sh' EXIT
     cmp cosign.pub fedora/system-files/usr/share/pki/sigstore/novatron.pub || { echo "the image's novatron.pub is not cosign.pub" >&2; exit 1; }
+    for n in $(grep -oP '^\[sysext\.\K[^]]+' extendah.toml); do
+        [[ -s extensions/$n/test ]] || { echo "there is no extensions/$n/test" >&2; exit 1; }
+    done
     {{ just_executable() }} --show test | sed '1,/^test:$/d; s/^    //' > .test.sh
     {{ just_executable() }} --show test-workstation | sed '1,/^test-workstation /d; s/^    //' > .test-workstation.sh
-    {{ just_executable() }} --show test-homebrew | sed '1,/^test-homebrew /d; s/^    //' > .test-homebrew.sh
-    {{ just_executable() }} --show test-cockpit | sed '1,/^test-cockpit /d; s/^    //' > .test-cockpit.sh
+    {{ just_executable() }} --show boot | sed '1,/^boot /d; s/^    //' > .boot.sh
     # The checks run on the machine, so lint each as the script it becomes there.
     bash -c "$(sed '/^image=/,$d' .test.sh)"'
         for v in on_first_boot with_secure_boot with_confext with_signed_extensions at_boot recovered; do
@@ -1561,20 +1314,16 @@ lint:
         for v in booted with_exts; do
             printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-workstation-$v.sh"
         done'
-    bash -c "$(sed '/^image=/,$d' .test-homebrew.sh)"'
-        for v in runtime at_boot; do
-            printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-homebrew-$v.sh"
-        done'
-    bash -c "$(sed '/^image=/,$d' .test-cockpit.sh)"'
-        for v in runtime at_boot; do
-            printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-cockpit-$v.sh"
+    bash -c "$(sed '/^name=/,$d' .boot.sh)"'
+        for v in cockpit_runtime cockpit_at_boot homebrew_runtime homebrew_at_boot; do
+            printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
         done'
     shellcheck="{{ podman }} run --rm --security-opt label=disable -v $PWD:/src:ro -w /src
         docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
-    $shellcheck .test.sh .test-workstation.sh .test-homebrew.sh .test-cockpit.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
+    $shellcheck .test.sh .test-workstation.sh .boot.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
         fedora/system-files/usr/bin/novatron-provision fedora/system-files/usr/bin/novatron-audit \
         fedora/system-files/usr/libexec/novatron-growroot fedora/system-files/usr/libexec/novatron-uki-addons \
-        sysexts/nvidia/usr/libexec/nvidia-cdi-generate sysexts/homebrew/usr/libexec/homebrew-setup sysexts/homebrew/usr/lib/profile.d/homebrew.sh \
+        sysexts/nvidia/usr/libexec/nvidia-cdi-generate extensions/homebrew/usr/libexec/homebrew-setup extensions/homebrew/usr/lib/profile.d/homebrew.sh \
         fedora/system-files/etc/profile.d/usr-lib-profile.sh
     $shellcheck -e SC2016,SC2154,SC2329 .checks-*.sh
 
@@ -1676,53 +1425,3 @@ nvidia-publish commit key:
         sign "{{ commit }}" "$version"
     fi
     sign "$version" "$kver"
-
-# Push RAW, a sysext of packages, as the commit's for its architecture, unsigned, for the publish job
-sysext-push raw commit:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    [[ "{{ raw }}" =~ ([a-z]+)-[0-9a-f]+-(x86-64|arm64)\.raw$ ]] || { echo "not a sysext of packages: {{ raw }}" >&2; exit 1; }
-    artifact={{ sysexts }}/${BASH_REMATCH[1]}:{{ commit }}-${BASH_REMATCH[2]}
-    {{ podman }} artifact rm "$artifact" 2> /dev/null || true
-    {{ podman }} artifact add "$artifact" "{{ raw }}"
-    {{ podman }} artifact push "$artifact"
-
-# Push all of them, from OUT/NAME, as sysext-push does
-sysexts-push out commit:
-    @names=$({{ just_executable() }} --justfile {{ justfile() }} sysext-names); for n in $names; do {{ just_executable() }} --justfile {{ justfile() }} sysext-push "{{ out }}/$n/$n"-*.raw "{{ commit }}"; done
-
-# Sign & tag all of a commit's, as sysext-publish does
-sysexts-publish commit key:
-    @names=$({{ just_executable() }} --justfile {{ justfile() }} sysext-names); for n in $names; do {{ just_executable() }} --justfile {{ justfile() }} sysext-publish "$n" "{{ commit }}" "{{ key }}"; done
-
-# Sign a commit's sysexts NAME with KEY, then tag each with its version & move 45 to it, by architecture:
-# VERSION-ARCH & 45-ARCH
-sysext-publish name commit key:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    repo={{ sysexts }}/{{ name }}
-    conf=$(mktemp -d)
-    trap 'rm -rf "$conf"' EXIT
-    printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$repo" > "$conf/r.yaml"
-    : > "$conf/pass"
-    sign() {
-        skopeo --registries.d "$conf" copy --sign-by-sigstore-private-key "{{ key }}" --sign-passphrase-file "$conf/pass" \
-            --sign-identity "$repo:$2" "docker://$repo:$1" "docker://$repo:$2-staged"
-        skopeo --registries.d "$conf" copy "docker://$repo:$2-staged" "docker://$repo:$2"
-    }
-    for arch in x86-64 arm64; do
-        if ! manifest=$(skopeo inspect --raw "docker://$repo:{{ commit }}-$arch" 2> /dev/null); then
-            echo "::warning::the {{ name }} sysext for $arch is not published: EXT_SIGNING_KEY is not set, or its build failed"
-            continue
-        fi
-        file=$(jq -er '.layers[0].annotations["org.opencontainers.image.title"]' <<< "$manifest")
-        [[ $file =~ ^{{ name }}-([0-9a-f]+)-$arch\.raw$ ]] || { echo "unexpected file in the artifact: $file" >&2; exit 1; }
-        version=${BASH_REMATCH[1]}-$arch
-        # a version is published once & never moved; 45 follows the newest
-        if skopeo inspect --raw "docker://$repo:$version" > /dev/null 2>&1; then
-            echo "$version is published already: kept, & 45-$arch moved to it"
-        else
-            sign "{{ commit }}-$arch" "$version"
-        fi
-        sign "$version" "{{ version }}-$arch"
-    done

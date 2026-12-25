@@ -1,0 +1,1 @@
+[[ $(crampon --version) == "crampon v"* ]]

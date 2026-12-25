@@ -1,6 +1,0 @@
-# for machines on real hardware: the server image has no firmware
-amd-gpu-firmware
-intel-gpu-firmware
-iwlwifi-mvm-firmware
-linux-firmware
-realtek-firmware

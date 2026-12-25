@@ -1,0 +1,19 @@
+# Homebrew at a pinned commit, which homebrew-setup clones into /home/linuxbrew/.linuxbrew the first time. It updates
+# itself from there.
+FROM quay.io/fedora/fedora:45 AS build
+ARG BREW_VERSION=7.0.21
+ARG BREW_COMMIT=013bf00d550d9645bbbb3bc62071157d5069ec9f
+RUN dnf -yq install git-core
+RUN <<'EOF'
+set -euo pipefail
+git clone -q --bare --depth 1 --branch "$BREW_VERSION" https://github.com/Homebrew/brew /brew.git
+cd /brew.git
+[ "$(git rev-parse "refs/tags/$BREW_VERSION^{commit}")" = "$BREW_COMMIT" ] || { echo "Homebrew $BREW_VERSION is not $BREW_COMMIT" >&2; exit 1; }
+git branch stable "$BREW_COMMIT"
+git symbolic-ref HEAD refs/heads/stable
+git fsck --no-progress
+rm -rf hooks logs
+EOF
+
+FROM scratch
+COPY --from=build /brew.git /usr/share/homebrew/brew.git

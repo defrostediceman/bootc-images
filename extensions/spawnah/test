@@ -1,0 +1,1 @@
+[[ $(spawnah --version) == "spawnah v"* ]]
