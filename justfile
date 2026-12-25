@@ -14,16 +14,90 @@ sysexts := registry + "/novatron/fedora/sysext"
 # user's podman can still run its containers after it
 podman := if `id -u` == "0" { "podman" } else { "sudo env -u XDG_RUNTIME_DIR podman" }
 
+# Run a command in the image of lint/Containerfile, with this folder mounted & no network
+tools := 'podman run --rm --network=none --security-opt label=disable -v "$PWD:/src" -w /src localhost/novatron-lint'
+sysext_tests := "extensions/*/test nvidia/extensions/*/test"
+
 [private]
 default:
     @just --list --unsorted
 
-# Build for this machine's architecture; ARGS go to podman
+# Most of what a pull request must pass: builds both images & boots them in VMs. Allow an hour. Only CI adds the nvidia sysext & a confext
+[group('for you')]
+check: lint build build-workstation workstation-check test test-workstation (_sealed "fedora") (_sealed "workstation")
+
+_sealed name: (seal-uki name) (test-uki name "output/uki/mok.der")
+
+# Find mistakes in every script, the tests, the workflows & the links between pages: takes seconds
+[group('for you')]
+lint: _tools _lint-keys _lint-vm-tests
+    @{{ tools }} bash -c 'shellcheck -x -s bash $(shfmt -f .) {{ sysext_tests }}'
+    @{{ tools }} bash -c 'shfmt -d . {{ sysext_tests }} && just --fmt --check' || { echo "To fix the format: just fmt" >&2; exit 1; }
+    @{{ tools }} actionlint .github/workflows/*
+    @{{ tools }} lychee -q --offline --include-fragments README.md docs
+    @echo "lint: ok"
+
+# Put every script & this file in the one format
+[group('for you')]
+fmt: _tools
+    @{{ tools }} bash -c 'shfmt -w . {{ sysext_tests }} && just --fmt'
+
+# Run `just lint` before every commit, from now on
+[group('for you')]
+hooks:
+    git config core.hooksPath .githooks
+
+# From what is here, in a second, as a registry is asked about each image otherwise, & may refuse. Else with what is missing
+_tools:
+    @podman build -q --pull=never -t localhost/novatron-lint lint > /dev/null 2>&1 || podman build -q -t localhost/novatron-lint lint > /dev/null
+
+# The copies of a public key are the same, & every sysext has a test
+_lint-keys:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for copy in keys/registry.pub fedora/system-files/usr/share/pki/sigstore/novatron.pub; do
+        cmp cosign.pub "$copy" || { echo "$copy must be a copy of cosign.pub" >&2; exit 1; }
+    done
+    for n in $(grep -oP '^\[sysext\.\K[^]]+' extendah.toml); do
+        [[ -s extensions/$n/test ]] || { echo "there is no extensions/$n/test" >&2; exit 1; }
+    done
+
+# The scripts of the recipes that boot a VM, & the checks they hold, each as the script it becomes on the machine
+_lint-vm-tests: _tools
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'rm -f .test.sh .test-workstation.sh .boot.sh .checks-*.sh' EXIT
+    {{ just_executable() }} --show test | sed '1,/^test:$/d; s/^    //' > .test.sh
+    {{ just_executable() }} --show test-workstation | sed '1,/^test-workstation /d; s/^    //' > .test-workstation.sh
+    {{ just_executable() }} --show boot | sed '1,/^boot /d; s/^    //' > .boot.sh
+    bash -c "$(sed '/^image=/,$d' .test.sh)"'
+        for v in on_first_boot with_secure_boot with_confext with_signed_extensions at_boot recovered; do
+            printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
+        done'
+    bash -c "$(sed '/^exts=/,$d' .test-workstation.sh)"'
+        for v in booted with_exts; do
+            printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-workstation-$v.sh"
+        done'
+    bash -c "$(sed '/^name=/,$d' .boot.sh)"'
+        for v in cockpit_runtime cockpit_at_boot homebrew_runtime homebrew_at_boot; do
+            printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
+        done'
+    # of test-uki the checks alone, as shellcheck can't read the rest
+    bash -c "$({{ just_executable() }} --show test-uki | sed -n 's/^    //; /^read -r -d/,/^EOF$/p')"'
+        for v in first_boot second_boot; do
+            printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-uki-$v.sh"
+        done'
+    {{ tools }} shellcheck -x .test.sh .test-workstation.sh .boot.sh
+    {{ tools }} bash -c 'shellcheck -e SC2016,SC2024,SC2154,SC2329 .checks-*.sh'
+
+# Build the server image, for this computer's architecture. ARGS go to podman
+[group('for you')]
 build *args:
     {{ podman }} build --pull=newer --cap-add=all --device /dev/fuse --security-opt label=disable {{ args }} \
         -t {{ TEST_IMAGE }} -f fedora/Containerfile fedora
 
-# Build the workstation on the built image; ARGS go to podman
+# Build the workstation image on the server image built here. ARGS go to podman
+[group('for you')]
 build-workstation *args:
     {{ podman }} build --security-opt label=disable --build-arg BASE={{ TEST_IMAGE }} {{ args }} \
         -t {{ WORKSTATION_IMAGE }} -f fedora-workstation/Containerfile fedora-workstation
@@ -38,21 +112,21 @@ _uki name:
         *) echo "no sealed UKI image for {{ name }}: fedora or workstation" >&2; exit 1 ;;
     esac
 
-# Seal the built image NAME, fedora or workstation, as its VERSION-uki: shim, then systemd-boot, the UKI add-ons of
-# fedora/uki-addons.conf & a UKI, all signed with MOK_PRIVATE_KEY (base64), the key of nvidia/mok.crt, else a test key made for
-# this build. The certificate goes to OUT/mok.der. The UKI's PCR 11 is signed with PCR_PRIVATE_KEY (base64 PEM), so secrets
-# sealed to it unlock under any UKI that key signed; a test build signs it with a test key, & a build signed with the MOK
-# but without PCR_PRIVATE_KEY not at all, as a key that changed at every build would lock secrets out at every update.
-# A first install learns the image's composefs digest, which the UKI's command line carries; machines install &
-# update the sealed image.
+# Seal the built image NAME, fedora or workstation, for Secure Boot. The key's certificate goes to OUT/mok.der
+[group('for you')]
 seal-uki name out="output/uki":
     #!/usr/bin/env bash
+    # What it adds: shim, systemd-boot, the UKI add-ons of fedora/uki-addons.conf & a UKI. It signs them with MOK_PRIVATE_KEY
+    # (base64), the key of nvidia/mok.crt, or else with a test key made for this build.
+    # The UKI's PCR 11 is signed with PCR_PRIVATE_KEY (base64 PEM), so secrets sealed to it unlock under any UKI that key
+    # signed. A test build signs it with a test key. A build with the MOK but without PCR_PRIVATE_KEY doesn't sign it at all,
+    # as a key that changed at every build would lock secrets out at every update.
     set -euo pipefail
     uki=$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})
     read -r built _ <<< "$uki"
     sealed=${built%:*}:{{ sealed_tag }} signed=${built%:*}-signed-boot:{{ version }}
     out=$(realpath -m "{{ out }}") keys=$(mktemp -d)
-    trap 'rm -rf -- "$keys"; sudo rm -f "$out/pass1.raw"' EXIT
+    trap 'rm -rf -- "$keys"' EXIT
     mkdir -p "$out" "$keys/EFI/Linux" "$keys/shim"
     if [[ -n ${MOK_PRIVATE_KEY:-} ]]; then
         base64 -d <<< "$MOK_PRIVATE_KEY" > "$keys/key"
@@ -81,7 +155,7 @@ seal-uki name out="output/uki":
     cp fedora/uki-addons.conf "$keys/addons.conf"
 
     # shim starts systemd-boot by the MOK, as it does the UKI, & shim-update puts shim in front of it at install. They &
-    # the add-ons go in /usr before the first install, which learns the digest of /usr
+    # the add-ons go in /usr before the UKI is made, as it holds the digest of /usr
     {{ podman }} run --rm --security-opt label=disable -v "$keys:/keys" "$built" bash -euo pipefail -c '
         dnf -yq install --setopt=install_weak_deps=False sbsigntools systemd-ukify > /dev/null
         case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=aa64 ;; esac
@@ -111,62 +185,34 @@ seal-uki name out="output/uki":
         > "$keys/Containerfile"
     {{ podman }} build --security-opt label=disable -t "$signed" -f "$keys/Containerfile" "$keys"
 
-    # no kargs: what this install writes is the UKI's command line
-    truncate -s 12G "$out/pass1.raw"
-    {{ podman }} run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
-        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$out:/out" "$signed" \
-        bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check --via-loopback /out/pass1.raw
-    {{ podman }} run --rm --privileged --security-opt label=disable -v /dev:/dev -v "$out:/out" -v "$keys:/keys" \
+    # bootc puts the digest of the image in /target & the arguments of its kargs.d on the command line, & ukify makes the UKI
+    {{ podman }} run --rm --security-opt label=disable --mount "type=image,src=$signed,dst=/target" -v "$keys:/keys" \
         "$signed" bash -euo pipefail -c '
         dnf -yq install --setopt=install_weak_deps=False sbsigntools systemd-ukify > /dev/null
-        dev=$(losetup -fP --show /out/pass1.raw)
-        mkdir /run/p
-        trap "umount /run/p 2> /dev/null || true; losetup -d $dev" EXIT
-        shopt -s nullglob
-        # the host makes the partition nodes after losetup returns
-        for _ in $(seq 50); do
-            parts=("$dev"p*)
-            (( ${#parts[@]} )) && break
-            sleep 0.2
-        done
-        (( ${#parts[@]} )) || { partx -u "$dev" || true; parts=("$dev"p*); }
-        (( ${#parts[@]} )) || { echo "no partitions on $dev:" >&2; lsblk "$dev" >&2; exit 1; }
-        entries=()
-        for p in "$dev"p*; do
-            mount -o ro "$p" /run/p 2> /dev/null || continue
-            entries=(/run/p/boot/loader/entries/*.conf /run/p/loader/entries/*.conf)
-            (( ${#entries[@]} )) && break
-            umount /run/p
-        done
-        (( ${#entries[@]} == 1 )) || { echo "not one boot entry in the first install: ${entries[*]}" >&2; exit 1; }
-        options=$(sed -n "s/^options //p" "${entries[0]}")
-        umount /run/p
-        digest=$(grep -oE "composefs(\.digest)?=[?]?[0-9A-Za-z:_-]*[0-9a-f]{64,128}" <<< "$options")
-        [[ -n $digest ]] || { echo "no composefs digest in: $options" >&2; exit 1; }
-        # root=UUID= is the disk'"'"'s: the root partition is found by its type
-        extra=$(tr " " "\n" <<< "$options" | grep -vE "^(rw|root=.*|composefs.*|)$" || true)
-        echo rw "$digest" $extra > /keys/cmdline
-        echo "the UKI'"'"'s command line: $(< /keys/cmdline)"
-        kver=$(ls /usr/lib/modules)
-        ukify build --linux "/usr/lib/modules/$kver/vmlinuz" --initrd "/usr/lib/modules/$kver/initramfs.img" \
-            --uname "$kver" --cmdline @/keys/cmdline --os-release @/usr/lib/os-release \
-            $([[ -e /keys/pcr.key ]] && echo --pcr-private-key /keys/pcr.key --pcr-public-key /keys/pcr.pem) \
-            --signtool sbsign --secureboot-private-key /keys/key --secureboot-certificate /keys/cert.pem \
-            --output "/keys/EFI/Linux/$kver.efi"
-        sbverify --cert /keys/cert.pem "/keys/EFI/Linux/$kver.efi"'
+        uki=/keys/EFI/Linux/$(ls /usr/lib/modules).efi
+        pcr=()
+        [[ ! -e /keys/pcr.key ]] || pcr=(--pcr-private-key /keys/pcr.key --pcr-public-key /keys/pcr.pem)
+        bootc container ukify --rootfs /target --allow-missing-verity -- "${pcr[@]}" --signtool sbsign \
+            --secureboot-private-key /keys/key --secureboot-certificate /keys/cert.pem --output "$uki"
+        sbverify --cert /keys/cert.pem "$uki"
+        ukify inspect "$uki" --section .cmdline:text'
     printf '%s\n' "FROM $signed" "COPY EFI /boot/EFI" > "$keys/Containerfile"
     {{ podman }} build --security-opt label=disable -t "$sealed" -f "$keys/Containerfile" "$keys"
     {{ podman }} run --rm "$sealed" bash -c 'ls /boot/EFI/Linux/*.efi'
 
-# Install NAME's sealed image, following its published tag, boot it in a VM with Secure Boot & CERT (DER) enrolled
-# as a MOK, & check over SSH that shim, systemd-boot & the signed UKI booted it, with the composefs digest from the UKI
+# Boot the sealed image NAME in a VM with Secure Boot & check it. CERT is the mok.der seal-uki made
+[group('for you')]
 test-uki name cert confext="" confext_cert="":
     #!/usr/bin/env bash
     # shellcheck disable=SC2016
+    # CERT is enrolled as a MOK, as an owner would. novatron-provision installs the image, with CONFEXT if there is one, to follow
+    # its published tag. The checks run over SSH.
     set -euo pipefail
     uki=$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})
     read -r built repo <<< "$uki"
     port=${PORT:-2222} work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" boot.XXXXXX)
+    # shellcheck source=tests/vm.sh
+    source tests/vm.sh
     vm= tpm=
     cleanup() {
         [[ -z $vm ]] || kill "$vm" 2> /dev/null || true
@@ -245,35 +291,14 @@ test-uki name cert confext="" confext_cert="":
         -chardev socket,id=tpm,path="$work/tpm/sock" -tpmdev emulator,id=tpm0,chardev=tpm -device tpm-tis,tpmdev=tpm0 \
         -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22" &
     vm=$!
-    run() {
-        ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
-            -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
-            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
-    }
-    for ((i = 0; i < 90; i++)); do
-        run true 2> /dev/null && break
-        kill -0 "$vm" && sleep 2
-    done
-    run true || { tail -n 60 "$work/console"; echo "boot: no SSH after three minutes" >&2; exit 1; }
-    ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null provtest@127.0.0.1 true || { echo "boot: provtest cannot log in with its key" >&2; exit 1; }
+    up
+    as provtest true || { echo "boot: provtest cannot log in with its key" >&2; exit 1; }
     echo "ok   the provisioned user logs in with its SSH key"
-    ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null provtest@127.0.0.1 'cat "$XDG_RUNTIME_DIR/containers/auth.json"' |
+    as provtest 'cat "$XDG_RUNTIME_DIR/containers/auth.json"' |
         cmp -s - "$work/registry" || { echo "boot: wheel's podman did not get the registry login" >&2; exit 1; }
     echo "ok   wheel's podman gets the registry login, in /run"
-    { echo "TARGET=$repo:{{ version }} NAME={{ name }} CONFEXT=$confext HASH='$(cat "$work/hash")'"; cat; } << 'EOF' | run bash -s
-    fail=0
-    check() {
-        local what=$1
-        shift
-        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
-            echo "FAIL $what"
-            sed 's/^/       /' /tmp/out
-            fail=1
-        fi
-    }
-    check "no failed units" bash -c 'systemctl is-system-running --wait; [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
+    read -r -d '' first_boot << 'EOF' || true
+    check "no failed units" settled
     check "Secure Boot is on" bash -c 'mokutil --sb-state | grep -qx "SecureBoot enabled"'
     check "the root grew to fill a bigger disk" bash -c '[ "$(systemctl show -P Result novatron-growroot)" = success ] && df -BG --output=size /sysroot | tail -1 | tee /dev/stderr | awk "{exit !(\$1+0 >= 18)}" || { journalctl -b -o cat -u novatron-growroot >&2; lsblk -b -o NAME,SIZE,PTTYPE,MOUNTPOINTS >&2; exit 1; }'
     check "the kernel is hardened from its command line" bash -c 'for a in init_on_alloc=1 slab_nomerge randomize_kstack_offset=on vsyscall=none page_alloc.shuffle=1; do grep -qw -- "$a" /proc/cmdline || { echo "missing $a" >&2; exit 1; }; done; journalctl -k -b -o cat | grep -q "heap alloc:on"'
@@ -298,69 +323,37 @@ test-uki name cert confext="" confext_cert="":
     check "the provisioned file" bash -c '[ "$(cat /etc/provision-test)" = provisioned ] && stat -c %a /etc/provision-test | grep -qx 640'
     check "the UKI add-on it turns on is on the ESP, for the next boot" bash -c 'cmp /usr/lib/novatron/uki-addons/debugfs-off.addon.efi "$(bootctl --print-esp-path)/loader/addons/novatron-debugfs-off.addon.efi"'
     check "novatron-audit finds nothing failing, & Secure Boot, the UKI, the TPM, the arguments & the update's signature ok" bash -c 'novatron-audit --json > /tmp/audit.json; rc=$?; jq -r ".[] | \"\(.status) \(.check) \(.detail)\"" /tmp/audit.json >&2; [ "$rc" = 0 ] || exit 1; for c in secure-boot boot-loader tpm2 kargs image-signature; do jq -e --arg c "$c" "any(.[]; .check == \$c and .status == \"ok\")" /tmp/audit.json > /dev/null || { echo "$c is not ok" >&2; exit 1; }; done'
-    check "a secret sealed to the signed PCR 11 & PCR 7 unlocks" bash -c '[ -e /usr/lib/systemd/tpm2-pcr-public-key.pem ] || { echo "the UKI has no signed PCR 11"; exit 0; }; echo s3cret | systemd-creds encrypt --with-key=tpm2 --tpm2-public-key=/usr/lib/systemd/tpm2-pcr-public-key.pem --tpm2-pcrs=7 --name=t - /var/tmp/t.cred && systemd-creds decrypt --name=t /var/tmp/t.cred - | grep -qx s3cret'
+    check "a secret sealed to the signed PCR 11 & PCR 7 unlocks" bash -c '[ -e /usr/lib/systemd/tpm2-pcr-public-key.pem ] || { echo "the UKI has no signed PCR 11"; exit 0; }; echo s3cret | systemd-creds encrypt --with-key=tpm2-with-public-key --tpm2-pcrs=7 --name=t - /var/tmp/t.cred && systemd-creds decrypt --name=t /var/tmp/t.cred - | grep -qx s3cret'
     check "systemd-tpm2-setup ran & may write the TPM measure log" bash -c 'systemctl is-active -q systemd-tpm2-setup && ! journalctl -b --no-pager -o cat _TRANSPORT=audit + _TRANSPORT=kernel | grep "avc:  denied.*tpm2-measure.log"'
     if [[ -n $CONFEXT ]]; then
         check "the machine's confext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-confext-sysroot.service | grep -q "^Finished" && systemd-confext status | grep -q "${0%.raw}"' "$CONFEXT"
         check "its user exists, with the password from its credential" bash -c 'getent passwd confuser && [ "$(getent shadow confuser | cut -d: -f2)" = "$(cat /etc/credstore/passwd.hashed-password.confuser)" ]'
     fi
-    exit "$fail"
     EOF
+    checks "TARGET=$repo:{{ version }} NAME={{ name }} CONFEXT=$confext HASH='$(< "$work/hash")'
+    $first_boot"
 
-    boot=$(run cat /proc/sys/kernel/random/boot_id)
-    run systemctl reboot || true
-    for ((i = 0; i < 90; i++)); do
-        now=$(run cat /proc/sys/kernel/random/boot_id 2> /dev/null) && [[ $now != "$boot" ]] && break
-        kill -0 "$vm" && sleep 2
-    done
-    [[ ${now:-} && $now != "$boot" ]] || { tail -n 60 "$work/console"; echo "boot: no new boot after three minutes" >&2; exit 1; }
-    run bash -s << 'EOF'
-    fail=0
-    check() {
-        local what=$1
-        shift
-        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
-            echo "FAIL $what"
-            sed 's/^/       /' /tmp/out
-            fail=1
-        fi
-    }
-    check "it boots again, with no failed units" bash -c 'systemctl is-system-running --wait; [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
+    reboot_vm
+    read -r -d '' second_boot << 'EOF' || true
+    check "it boots again, with no failed units" settled
     check "the add-on's argument is on the signed command line" bash -c 'cat /proc/cmdline; grep -qw debugfs=off /proc/cmdline'
     # the stub measures microcode it takes by the add-on's file name, in UTF-16; shim logs its whole path, so not after a \
     # backslash. A VM's kernel loads none
     check "the stub took the microcode add-on, where it is turned on" bash -c 'grep -qx microcode /etc/novatron/uki-addons || exit 0; tr -d "\\0" < /sys/kernel/security/tpm0/binary_bios_measurements | LC_ALL=C grep -aq "[^\\]novatron-microcode[.]addon[.]efi"'
     check "the secret sealed last boot still unlocks" bash -c '[ -e /var/tmp/t.cred ] || exit 0; systemd-creds decrypt --name=t /var/tmp/t.cred - | grep -qx s3cret'
     check "the root is not grown twice" bash -c '! journalctl -b -o cat -u novatron-growroot | grep "^growing"'
-    exit "$fail"
     EOF
+    checks "$second_boot"
 
-# Install the built image to a disk, boot it in a VM with & without Secure Boot, & check it over SSH
+# Boot the server image built here in a VM, without & with Secure Boot, & check it over SSH
+[group('for you')]
 test:
     #!/usr/bin/env bash
     # shellcheck disable=SC2016,SC2024
     set -euo pipefail
 
-    read -r -d '' lib << 'EOF' || true
-    fail=0
-    check() {
-        local what=$1
-        shift
-        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
-            echo "FAIL $what"
-            sed 's/^/       /' /tmp/out
-            fail=1
-        fi
-    }
-    settled() {
-        systemctl is-system-running --wait
-        local failed
-        failed=$(systemctl --failed --no-legend --plain)
-        echo "$failed"
-        [[ -z $failed ]]
-    }
-    label() { [[ $(stat -c %C "$1") == *":$2:"* ]]; }
-    EOF
+    # shellcheck source=tests/vm.sh
+    source tests/vm.sh
 
     read -r -d '' on_first_boot << 'EOF' || true
     check "no failed units" settled
@@ -681,38 +674,6 @@ test:
         vm=$!
     }
 
-    run() {
-        ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
-            -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
-            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
-    }
-    up() {
-        for ((i = 0; i < 60; i++)); do
-            run true 2> /dev/null && return
-            kill -0 "$vm" && sleep 2
-        done
-        tail -n 60 "$work/console"
-        echo "boot: no SSH after two minutes" >&2
-        exit 1
-    }
-    checks() {
-        printf '%s\n' "$lib" "$1" 'exit "$fail"' | run bash -s || {
-            run journalctl -b -p warning --no-pager | tail -n 40
-            exit 1
-        }
-    }
-    reboot() {
-        local before now
-        before=$(run cat /proc/sys/kernel/random/boot_id)
-        run systemctl reboot || true
-        for ((i = 0; i < 60; i++)); do
-            now=$(run cat /proc/sys/kernel/random/boot_id 2> /dev/null) && [[ $now != "$before" ]] && return
-            sleep 2
-        done
-        tail -n 60 "$work/console"
-        echo "boot: no SSH two minutes after a reboot" >&2
-        exit 1
-    }
     start off
     up
     checks "$on_first_boot"
@@ -726,29 +687,30 @@ test:
     checks "$with_secure_boot"
     checks "$with_confext"
     checks "$with_signed_extensions"
-    reboot
+    reboot_vm
     echo "ok   boots with a sysext signed for another certificate in /var/lib/extensions"
     checks "kind=sysext
     $at_boot"
     run 'rm /var/lib/extensions/bad-other.raw && install -m 0644 /var/tmp/ext/bad-conf.raw /var/lib/confexts/'
-    reboot
+    reboot_vm
     echo "ok   boots with a confext signed for another certificate in /var/lib/confexts"
     checks "kind=confext
     $at_boot"
     run 'rm /var/lib/confexts/bad-conf.raw && head -c 1M /dev/urandom > /var/lib/confexts/broken.raw'
-    reboot
+    reboot_vm
     echo "ok   boots with a confext that is no image at all"
     checks "kind=confext
     $at_boot"
     run 'rm /var/lib/confexts/broken.raw'
-    reboot
+    reboot_vm
     checks "$recovered"
 
-# Check the built workstation against the built image, with no VM: it has the same kernel, modules, os-release &
-# extension policy, so what merges on the base, such as its kernel's nvidia sysext, merges on the workstation too. Its
-# initramfs is its own, with graphics firmware, but holds all that the base's does.
+# Check that the workstation has the server's kernel, modules & extension policy, with no VM
+[group('only CI')]
 workstation-check:
     #!/usr/bin/env bash
+    # So what merges on the server, such as its kernel's nvidia sysext, merges on the workstation too. The workstation's initramfs
+    # is its own, with graphics firmware, but holds all that the server's does.
     set -euo pipefail
     same() {
         {{ podman }} run --rm "$1" bash -c 'shopt -s nullglob; ls /usr/lib/modules; rpm -qa "kernel*" | sort
@@ -768,33 +730,17 @@ workstation-check:
     {{ podman }} image inspect -f '{{{{.Size}}' {{ TEST_IMAGE }} {{ WORKSTATION_IMAGE }} |
         { read -r base; read -r ws; echo "note size: the base $((base >> 20)) MiB, the workstation $((ws >> 20)) MiB"; }
 
-# Install the built workstation to a disk, boot it in a VM & check it over SSH. A sysext given as RAW CERT TEST, such as nvidia's
-# of the base's kernel, is refused until CERT is trusted, & then merges & passes TEST.
+# Boot the workstation image built here in a VM & check it over SSH, with sysexts too: RAW CERT TEST for each
+[group('for you')]
 [positional-arguments]
 test-workstation *exts:
     #!/usr/bin/env bash
     # shellcheck disable=SC2016
+    # A sysext has to be refused until its CERT is trusted, & then merge & pass its TEST.
     set -euo pipefail
 
-    read -r -d '' lib << 'EOF' || true
-    fail=0
-    check() {
-        local what=$1
-        shift
-        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
-            echo "FAIL $what"
-            sed 's/^/       /' /tmp/out
-            fail=1
-        fi
-    }
-    settled() {
-        systemctl is-system-running --wait
-        local failed
-        failed=$(systemctl --failed --no-legend --plain)
-        echo "$failed"
-        [[ -z $failed ]]
-    }
-    EOF
+    # shellcheck source=tests/vm.sh
+    source tests/vm.sh
 
     read -r -d '' booted << 'EOF' || true
     check "no failed units" settled
@@ -901,22 +847,7 @@ test-workstation *exts:
         -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22" &
     vm=$!
 
-    run() {
-        ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
-            -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
-            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
-    }
-    for ((i = 0; i < 90; i++)); do
-        run true 2> /dev/null && break
-        kill -0 "$vm" && sleep 2
-    done
-    run true || { tail -n 60 "$work/console"; echo "boot: no SSH after three minutes" >&2; exit 1; }
-    checks() {
-        printf '%s\n' "$lib" "$1" 'exit "$fail"' | run bash -s || {
-            run journalctl -b -p warning --no-pager | tail -n 40
-            exit 1
-        }
-    }
+    up
     checks "KVER=$kver
     $booted"
     (( ${#exts[@]} )) || exit 0
@@ -929,10 +860,12 @@ test-workstation *exts:
     done
     checks "$with_exts"
 
-# extendah, at the commit CI uses: `just ext build bench`, `just ext test bench`
+# Build & test a sysext: `just ext build bench`, `just ext test bench`. More: `just ext --list`
+[group('for you')]
 [no-cd]
 ext *args:
     #!/usr/bin/env bash
+    # extendah's justfile, at the commit CI uses
     set -euo pipefail
     ref=$(grep -ohP 'defrostediceman/extendah@\K\w+' {{ quote(justfile_directory()) }}/.github/workflows/*.yaml | sort -u)
     file={{ quote(cache_directory()) }}/extendah/$ref.just
@@ -940,20 +873,23 @@ ext *args:
     exec {{ quote(just_executable()) }} -f "$file" -d . {{ args }}
 
 # What the published nvidia sysext is made of, as a version: its files, & the certificates & key that machines trust it by
+[group('only CI')]
 nvidia-version:
     @git rev-parse HEAD:nvidia/{extendah.toml,mok.crt,extensions/nvidia/{Containerfile,usr}} \
         HEAD:fedora/system-files/usr/lib/verity.d/novatron-ext.crt HEAD:cosign.pub | sha256sum | cut -c1-12
 
-# `just ext COMMAND nvidia`, on the workstation built here: as root, whose podman has it
+# Build or test the nvidia sysext on the workstation built here: `just nvidia build`, `just nvidia test`
+[group('for you')]
 nvidia command:
     [[ {{ command }} != publish ]] || ! grep TEST-KEY nvidia/output/nvidia-x86-64/files.txt # Secure Boot refuses its modules
     version=$({{ just_executable() }} nvidia-version) && cd nvidia && sudo env -u XDG_RUNTIME_DIR \
         EXTENDAH_BASE={{ WORKSTATION_IMAGE }} EXTENDAH_VERSION="$version" {{ just_executable() }} ext {{ command }} nvidia
 
-# Fetch the published nvidia sysext to output/nvidia.raw, if it is of this version & for the kernel of the image built here.
-# That image fetches it, so one a machine wouldn't take, such as an unsigned one, is an error
+# Fetch the published nvidia sysext to output/nvidia.raw, if it is of this version & for this image's kernel
+[group('only CI')]
 nvidia-fetch:
     #!/usr/bin/env bash
+    # The image built here fetches it, so one a machine wouldn't take, such as an unsigned one, is an error
     set -euo pipefail
     mkdir -p output && rm -f output/nvidia.raw
     {{ podman }} run --rm -i --security-opt label=disable -v "$PWD/output:/output" -e repo={{ sysexts }}/nvidia \
@@ -970,36 +906,15 @@ nvidia-fetch:
     echo "$image is not published as version $version yet: build it"
     EOF
 
-# Boot cockpit, homebrew, workstation or nvidia, as `just ext build NAME` left it, in a VM of the published image
+# Boot a sysext built here in a VM of the published image & check it: cockpit, homebrew, workstation or nvidia
+[group('for you')]
 boot name:
     #!/usr/bin/env bash
     # shellcheck disable=SC2016
     set -euo pipefail
 
-    read -r -d '' lib << 'EOF' || true
-    fail=0
-    check() {
-        local what=$1
-        shift
-        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
-            echo "FAIL $what"
-            sed 's/^/       /' /tmp/out
-            fail=1
-        fi
-    }
-    settled() {
-        systemctl is-system-running --wait
-        local failed
-        failed=$(systemctl --failed --no-legend --plain)
-        echo "$failed"
-        [[ -z $failed ]]
-    }
-    login() {
-        curl -sk -o /dev/null -w '%{http_code}' -u "$1:$2" https://localhost:9090/cockpit/login
-    }
-    # for the checks' own shells
-    export -f login
-    EOF
+    # shellcheck source=tests/vm.sh
+    source tests/vm.sh
 
     read -r -d '' cockpit_runtime << 'EOF' || true
     check "no failed units before" settled
@@ -1008,6 +923,11 @@ boot name:
     EOF
 
     read -r -d '' cockpit_at_boot << 'EOF' || true
+    login() {
+        curl -sk -o /dev/null -w '%{http_code}' -u "$1:$2" https://localhost:9090/cockpit/login
+    }
+    # for the checks' own shells
+    export -f login
     check "no failed units" settled
     check "the sysext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-sysext-sysroot.service | grep -q cockpit && test -e /usr/lib/extension-release.d/extension-release.cockpit'
     check "cockpit.socket is active from the start" systemctl is-active cockpit.socket
@@ -1075,7 +995,7 @@ boot name:
     trap cleanup EXIT
 
     # a copy of it, signed with a key made for this
-    mkdir "$work/output" && cp -r "output/$name-x86-64" "$work/output/"
+    mkdir "$work/output" && cp -R "output/$name-x86-64" "$work/output/"
     (cd "$work" && "${just[@]}" ext keygen > /dev/null && "${just[@]}" ext sign "$name")
     raw=$(echo "$work"/output/*/*.raw) cert=$work/keys/extension.crt
 
@@ -1107,35 +1027,20 @@ boot name:
             -drive if=virtio,format=raw,file="$work/disk.raw" -device virtio-rng-pci \
             -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22,hostfwd=tcp:127.0.0.1:$web-:9090" &
         vm=$!
-        for ((i = 0; i < 90; i++)); do
-            run true 2> /dev/null && return
-            kill -0 "$vm" && sleep 2
-        done
-        tail -n 60 "$work/console"
-        echo "boot: no SSH after three minutes" >&2
-        exit 1
-    }
-    run() {
-        ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
-            -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
-            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
+        up
     }
     commit=$(sed -n 's/^ARG BREW_COMMIT=//p' extensions/homebrew/Containerfile)
-    checks() {
-        printf '%s\n' "$lib" "export COMMIT=$commit" "$1" 'exit "$fail"' | run bash -s || {
-            run journalctl -b -p warning --no-pager | tail -n 40
-            exit 1
-        }
-    }
     # from outside the machine, through its firewall
     reach() { [[ $(curl -sk -m 5 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$web/" || true) == 200 ]]; }
     start
     run "mkdir -p /var/lib/extensions && cat > /var/lib/extensions/$name.raw" < "$raw"
-    checks "$runtime"
+    checks "export COMMIT=$commit
+    $runtime"
     run systemctl poweroff || true
     wait "$vm"
     start
-    checks "$at_boot"
+    checks "export COMMIT=$commit
+    $at_boot"
     [[ $name == cockpit ]] || exit 0
     if reach; then echo "FAIL Cockpit is reachable from outside before a machine's rule lets it in" >&2; exit 1; fi
     echo "ok   from outside, the novatron firewall keeps 9090 shut, though cockpit-nftables' table accepts it"
@@ -1143,44 +1048,12 @@ boot name:
     reach || { echo "FAIL a machine's rule in /etc/novatron/firewall.d does not let Cockpit in" >&2; exit 1; }
     echo "ok   a machine's rule in /etc/novatron/firewall.d lets Cockpit in from outside"
 
-lint:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    trap 'rm -f .test.sh .test-workstation.sh .boot.sh .checks-*.sh' EXIT
-    cmp cosign.pub fedora/system-files/usr/share/pki/sigstore/novatron.pub || { echo "the image's novatron.pub is not cosign.pub" >&2; exit 1; }
-    for n in $(grep -oP '^\[sysext\.\K[^]]+' extendah.toml); do
-        [[ -s extensions/$n/test ]] || { echo "there is no extensions/$n/test" >&2; exit 1; }
-    done
-    {{ just_executable() }} --show test | sed '1,/^test:$/d; s/^    //' > .test.sh
-    {{ just_executable() }} --show test-workstation | sed '1,/^test-workstation /d; s/^    //' > .test-workstation.sh
-    {{ just_executable() }} --show boot | sed '1,/^boot /d; s/^    //' > .boot.sh
-    # The checks run on the machine, so lint each as the script it becomes there.
-    bash -c "$(sed '/^image=/,$d' .test.sh)"'
-        for v in on_first_boot with_secure_boot with_confext with_signed_extensions at_boot recovered; do
-            printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
-        done'
-    bash -c "$(sed '/^exts=/,$d' .test-workstation.sh)"'
-        for v in booted with_exts; do
-            printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-workstation-$v.sh"
-        done'
-    bash -c "$(sed '/^name=/,$d' .boot.sh)"'
-        for v in cockpit_runtime cockpit_at_boot homebrew_runtime homebrew_at_boot; do
-            printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
-        done'
-    shellcheck="{{ podman }} run --rm --security-opt label=disable -v $PWD:/src:ro -w /src
-        docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
-    $shellcheck .test.sh .test-workstation.sh .boot.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
-        fedora/system-files/usr/bin/novatron-provision fedora/system-files/usr/bin/novatron-audit \
-        fedora/system-files/usr/libexec/novatron-growroot fedora/system-files/usr/libexec/novatron-uki-addons \
-        fedora/system-files/usr/libexec/registry-login nvidia/extensions/nvidia/usr/libexec/nvidia-cdi-generate extensions/homebrew/usr/libexec/homebrew-setup extensions/homebrew/usr/lib/profile.d/homebrew.sh \
-        fedora/system-files/etc/profile.d/usr-lib-profile.sh
-    $shellcheck -e SC2016,SC2154,SC2329 .checks-*.sh
-
-# Push NAME's sealed image as the commit's for ARCH, unsigned, for the publish job; only if its UKI is signed by the key of
-# nvidia/mok.crt
+# Push the sealed image NAME, not signed yet, as COMMIT's for ARCH: `publish` takes it from there
+[group('only CI')]
 push name commit arch:
     #!/usr/bin/env bash
     set -euo pipefail
+    # only with a UKI the key of nvidia/mok.crt signed, never a test key's
     uki=$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})
     read -r built repo <<< "$uki"
     {{ podman }} run --rm -v "$PWD/nvidia/mok.crt:/cert.pem:ro" --security-opt label=disable "${built%:*}:{{ sealed_tag }}" bash -euo pipefail -c '
@@ -1189,7 +1062,8 @@ push name commit arch:
         (( $# == 1 )) && sbverify --cert /cert.pem "$1"'
     {{ podman }} push "${built%:*}:{{ sealed_tag }}" "$repo:{{ version }}-{{ commit }}-{{ arch }}"
 
-# Join the architectures of NAME's sealed image a commit has, sign them with KEY & then move VERSION to them
+# Sign COMMIT's image NAME with KEY, move the tag VERSION to it, & name it VERSION-YYYYMMDD too
+[group('only CI')]
 publish name commit key:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1218,3 +1092,5 @@ publish name commit key:
     jq -n --arg repo "$repo" --arg key "$PWD/cosign.pub" '{default: [{type: "reject"}], transports: {docker: {($repo): [
         {type: "sigstoreSigned", keyPath: $key, signedIdentity: {type: "matchRepository"}}]}}}' > "$conf/policy.json"
     skopeo --policy "$conf/policy.json" --registries.d "$conf" copy --all "$staged" "docker://$repo:{{ version }}"
+    # by its day too, to go back to: no machine follows it
+    skopeo copy --all "$staged" "docker://$repo:{{ version }}-$(date +%Y%m%d)"

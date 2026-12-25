@@ -1,8 +1,8 @@
-# novatron's sysexts, but nvidia, which is in nvidia/extendah.toml. `just ext build bench` builds one: see README.md, &
+# novatron's sysexts, but nvidia, which is in nvidia/extendah.toml. `just ext build bench` builds one: see docs/sysexts.md, &
 # extendah's for each setting
 base = "ghcr.io/defrostediceman/novatron/fedora/server:45"
 registry = "ghcr.io/defrostediceman/novatron/fedora/sysext"
-tag = "next" # machines read 45, so nothing that is published as next reaches one. README.md says so too, under "The tag"
+tag = "next" # machines read 45, so nothing that is published as next reaches one. docs/sysexts.md says so too, under "The tag"
 
 # ---- Our own projects: a version here is a release there. Renovate raises it. To hold one, delete the comment behind it ----
 

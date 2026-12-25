@@ -14,6 +14,8 @@ firmware=/usr/lib/firmware/nvidia/$(sed -n 's/^options .* ga10x_gsp_rm=\([^ ]*\)
 [[ -s $firmware/gsp_ga10x.bin && -s $firmware/ucodes_ga10x.bin ]]
 # suspend keeps video memory, & not in a file, as systemd-sleep may not write one
 [[ $open == *"extra/nvidia/nvidia.ko NVreg_UseKernelSuspendNotifiers=1 NVreg_PreserveVideoMemoryAllocations=1"* ]]
+# `! grep -q` would never fail the test: bash -e lets a ! pass
+# shellcheck disable=SC2143
 [[ -z $(grep -rE '^options .*TemporaryFilePath' /usr/lib/modprobe.d "$conf") ]]
 for w in suspend/nvidia-suspend suspend/nvidia-resume hibernate/nvidia-hibernate hibernate/nvidia-resume; do
     [[ -L $sd/system/systemd-${w%/*}.service.wants/${w#*/}.service && -f $sd/system/${w#*/}.service ]]

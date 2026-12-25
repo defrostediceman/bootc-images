@@ -21,7 +21,9 @@ copy_to_session() {
 
 if [[ $1 == boot ]]; then
     credential=${CREDENTIALS_DIRECTORY:-}/stowah.registry
-    [[ -r $credential ]] || { echo "the credential stowah.registry did not open" >&2; exit 1; }
+    [[ -r $credential ]] || {
+        echo "the credential stowah.registry did not open" >&2; exit 1
+    }
     install -d -m 0700 "${login%/*}"
     install -m 0600 "$credential" "$login.new"
     mv "$login.new" "$login" # in one go, as a session may begin right now

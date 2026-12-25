@@ -5,7 +5,9 @@
 set -euo pipefail
 list=/etc/novatron/authselect-features
 [[ -r $list ]] || list=/usr/lib/novatron/authselect-features
-current=$(authselect current 2> /dev/null) || { echo "no authselect profile: left as it is"; exit 0; }
+current=$(authselect current 2> /dev/null) || {
+    echo "no authselect profile: left as it is"; exit 0
+}
 failed=0
 while read -r feature _ || [[ -n $feature ]]; do
     [[ -z $feature || $feature == \#* ]] && continue
