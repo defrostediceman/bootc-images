@@ -1,6 +1,6 @@
 # What a release of one of our own projects holds: its RPMs for ARCH, which rpm takes only if our key signed them.
-# extendah.toml has the VERSION. What they need, such as QEMU, isn't in here: cockpit has it as packages, & crampon &
-# spawnah use the machine's
+# extendah.toml has the VERSION. What they need, such as QEMU, isn't in here: cockpit has it as packages, &
+# spawnah uses the machine's
 FROM --platform=$BUILDPLATFORM quay.io/fedora/fedora:45 AS build
 ARG NAME VERSION ARCH
 COPY extensions/RPM-GPG-KEY-defrostediceman /key

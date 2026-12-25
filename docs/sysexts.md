@@ -10,7 +10,7 @@ has a folder and an extendah.toml of its own, as it fits one kernel and is built
 | [`nvidia`](#nvidia) | NVIDIA's driver, for one kernel of the image |
 | [`homebrew`](#homebrew) | Homebrew: command line tools that Fedora lacks |
 | [`cockpit`](#cockpit) | looking after a machine from a browser, with pages for virtual machines and the firewall, and QEMU |
-| `crampon` | [containers from OCI images](https://github.com/defrostediceman/crampon), with systemd-nspawn |
+| `crampon` | [builds Alpine Linux images](https://github.com/defrostediceman/crampon): disks for virtual machines, and container images |
 | `spawnah` | [virtual machines and containers](https://github.com/defrostediceman/spawnah). For machines it needs the `cockpit` sysext too, which has QEMU: `spawnah check` says what is missing |
 | [`network`](#network-firmware-bench--hardware) | a router, a WireGuard tunnel, a Wi-Fi client or access point |
 | [`firmware`](#network-firmware-bench--hardware) | a machine on real hardware: the server image has no firmware |
@@ -26,11 +26,13 @@ image = "ghcr.io/defrostediceman/novatron/fedora/sysext/network:45-x86-64"
 key = "/usr/share/pki/sigstore/novatron.pub"
 ```
 
-**The tag.** `tag` at the top of extendah.toml says where they are published. It is `45`, for Fedora 45, as in the images' tags:
-most sysexts hold programs made for that release, and systemd does not merge those on another. Machines read it as `45-x86-64` or
-`45-arm64`, so they take what is merged here at their next update. Under any other tag, such as `next`, sysexts are built and
-published in the same way, but no machine takes them unless its configuration names that tag. That is how to try a big change on
-one machine first.
+**The tag.** `tag` at the top of extendah.toml says where all but nvidia are published. Machines read it as `45-x86-64` or
+`45-arm64`, and take what is merged here at their next update.
+
+- **Why `45` and not `main`:** most sysexts hold programs made for Fedora 45, and systemd does not merge those on another
+  release. So a machine names the release it runs, and changes the tag in its configuration when it moves to the next one.
+- **To try a big change on one machine first:** set the tag to another, such as `next`, and name that in the machine's
+  configuration. Don't leave it there for long: meanwhile the other machines get nothing new, not even Fedora's updates.
 
 ## Add one
 
@@ -113,9 +115,13 @@ can also change the version yourself. The build only takes RPMs of that version,
 
 - **To hold one of the three:** delete the comment behind its version. Renovate no longer sees it.
 - **To go back on one machine, at once:** `run0 stowah rollback sysext.NAME`. It keeps the previous version until a newer one
-  is published.
-- **To go back on every machine:** put the older version in extendah.toml, delete its comment, and merge. For a Fedora
-  package, name its version: `"dnsmasq-2.93-2.fc45"`. `dnf list --showduplicates dnsmasq` shows which there are.
+  is published, even if that has the same fault. So put it right here too:
+- **To go back on every machine,** make a pull request with one of these, and merge it. Once Sysexts is green on `main`, the
+  machines take it at their next update, or at once with `run0 stowah sync sysext.NAME`.
+  - A bad release of one of the three: put the older version in extendah.toml, and delete its comment.
+  - A bad Fedora package: name the version you want, `"dnsmasq-2.93-2.fc45"`. `dnf list --showduplicates dnsmasq` shows which
+    there are.
+  - A bad change made here: `git revert COMMIT`.
 
 ## When the published image is behind
 

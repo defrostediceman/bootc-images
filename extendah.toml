@@ -2,11 +2,11 @@
 # extendah's for each setting
 base = "ghcr.io/defrostediceman/novatron/fedora/server:45"
 registry = "ghcr.io/defrostediceman/novatron/fedora/sysext"
-tag = "45" # Fedora's release, as in the images' tags. Machines read it, so what is published reaches them by itself
+tag = "45" # Fedora's release, as in both `base` lines here. Machines read it, so what is published reaches them by itself
 
 # ---- Our own projects: a version here is a release there. Renovate raises it. To hold one, delete the comment behind it ----
 
-# Containers from OCI images, with systemd-nspawn
+# Builds Alpine Linux images: disks for virtual machines, & container images
 [sysext.crampon]
 version = "0.10.0" # defrostediceman/crampon
 
