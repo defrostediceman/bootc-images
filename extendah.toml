@@ -16,7 +16,7 @@ version = "0.19.22" # defrostediceman/spawnah
 # Fedora's Cockpit with our machined & nftables pages. The second line is what those need: QEMU, & virtual TPMs & shared
 # folders for its guests
 [sysext.cockpit]
-version = "0.20.2" # defrostediceman/cockpit-machined
+version = "0.21.0" # defrostediceman/cockpit-machined
 packages = [
     "cockpit-ws", "cockpit-bridge", "cockpit-system", "cockpit-storaged", "cockpit-podman",
     "qemu-kvm-core", "qemu-device-display-virtio-vga", "swtpm-tools", "virtiofsd",
