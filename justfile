@@ -1197,4 +1197,7 @@ publish name commit key:
     printf 'docker:\n  %s:\n    use-sigstore-attachments: true\n' "$repo" > "$conf/r.yaml"
     skopeo --registries.d "$conf" copy --all --sign-by-sigstore-private-key "{{ key }}" --sign-passphrase-file "$conf/pass" \
         --sign-identity "$repo:{{ version }}" "$staged" "$staged"
-    skopeo copy --all "$staged" "docker://$repo:{{ version }}"
+    # only if the machines' key takes the signature
+    jq -n --arg repo "$repo" --arg key "$PWD/cosign.pub" '{default: [{type: "reject"}], transports: {docker: {($repo): [
+        {type: "sigstoreSigned", keyPath: $key, signedIdentity: {type: "matchRepository"}}]}}}' > "$conf/policy.json"
+    skopeo --policy "$conf/policy.json" --registries.d "$conf" copy --all "$staged" "docker://$repo:{{ version }}"
