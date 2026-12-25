@@ -40,8 +40,12 @@ The minimal Fedora bootc system, changed in these ways:
   - a firewall (`novatron-firewall.service`, nftables) that drops inbound traffic but replies, loopback, ICMP & IGMP,
     DHCP, SSH & what Podman's, libvirt's & nspawn's links send their host. A machine opens more with a file in
     `/etc/novatron/firewall.d/*.nft`, such as `add rule inet novatron machine tcp dport 8123 accept`: published ports of
-    rootless Podman, Home Assistant's, WireGuard's listen port & anything else that listens on the host. Its stowah
-    confext item sets `check = "systemctl reload novatron-firewall"`, so a new confext takes effect without a reboot.
+    rootless Podman, Home Assistant's, WireGuard's listen port & anything else that listens on the host. A rule that
+    ends in `drop` shuts a port instead, SSH's too. The first rule that fits decides, & the files are read in alphabetical
+    order, so a file with a `drop` needs a name before that of one that opens the same port. After a change:
+    `run0 systemctl reload-or-restart novatron-firewall`, which a machine's stowah item for its confext does by itself with
+    `check = "systemctl reload-or-restart novatron-firewall"`. With a mistake in such a file, a reload keeps the rules
+    there were, a boot has only the default ones, & `systemctl status novatron-firewall` says where the mistake is.
     Forwarded & outbound traffic are left alone, for containers, VMs & routers;
   - sysctls (`/usr/lib/sysctl.d/60-novatron-hardening.conf`): kernel pointers & `dmesg` hidden, no unprivileged BPF or
     perf, no SysRq or kexec, stricter `ptrace` & FIFO/file protections, io_uring for root only, more mmap randomness (where the kernel allows it),
