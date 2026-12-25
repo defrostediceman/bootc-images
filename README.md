@@ -507,8 +507,7 @@ newer than the image holds. Each new Cockpit does this, about every two weeks: i
 and that is in the image. Nothing is broken, as machines keep what they have. But no sysext is published until the image has caught
 up, and new releases of the three projects wait too.
 
-1. Make a new image. If Renovate has a pull request for `fedora-bootc`, merge it: it doesn't start the sysexts' checks, so they can't
-   hold it up. If there is none, run the workflow Build on `main` by hand. It also runs every Friday.
+1. Make a new image: run the workflow Build on `main` by hand. It also runs every Friday.
 2. Once Build has published the image, run Sysexts on `main` by hand, or wait for the night.
 3. If a pull request is waiting, run its failed checks again.
 
