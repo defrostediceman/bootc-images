@@ -2,3 +2,4 @@
 *.private
 .test.sh
 output/
+tests/keys/

@@ -87,11 +87,11 @@ Four separate checks, each with its own key:
 | What | Checked by | Trusts |
 |---|---|---|
 | shim, systemd-boot, UKI, add-ons | firmware & shim | Microsoft's CA, then the novatron MOK, enrolled once with `mokutil --import` |
-| NVIDIA kernel modules | the kernel, at load | the same MOK (module signing key) |
+| NVIDIA kernel modules | the kernel, at load | the same MOK (module signing key), whose certificate is [nvidia/mok.crt](../nvidia/mok.crt) |
 | sysexts & confexts | `systemd-sysext`/`systemd-confext`, at merge | certificates in `/usr/lib/verity.d`, & the kernel's keyrings |
 | container images & OCI artifacts | Podman, skopeo, bootc, stowah | sigstore keys |
 
-- **MOK.** Enrol `MOK_CERT_DER` once per machine: `run0 mokutil --import mok.der`, reboot, approve it in MokManager.
+- **MOK.** Enrol [its certificate](../README.md#on-a-machine) once per machine.
   Unsealed local builds use Fedora's signed systemd-boot instead & `run0 shim-enrol`.
 - **Extensions.** The image policy (`/usr/lib/systemd/{sysext,confext}.conf.d/60-signed.conf`) merges only disk images
   whose dm-verity root hash is signed: `root=signed+absent:usr=signed+absent` for sysexts, `root=signed+absent` for
@@ -159,7 +159,7 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
   changes need no reboot.
 - **The images themselves.** `.github/workflows/build.yaml` builds both images on amd64 & arm64, boots the amd64 ones
   in QEMU with Secure Boot (`just test`, `just test-uki`, `just test-workstation`), seals them (`just seal-uki`) & on
-  `main` publishes the nvidia sysext of their kernel first, then the sealed images (`just publish`: signed with sigstore at a
+  `main` publishes the nvidia sysext of their kernel first, if it isn't there yet, then the sealed images (`just publish`: signed with sigstore at a
   staging tag, then moved to `45`). It runs weekly & on every push to `main`, but for one that only changes the other
   sysexts. Renovate follows the Fedora base's digest (never its next release) & merges each new one once the boot tests pass.
 - **The other sysexts.** `.github/workflows/sysexts.yaml` builds what [extendah.toml](../extendah.toml) lists on the

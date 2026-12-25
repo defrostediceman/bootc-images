@@ -1,0 +1,3 @@
+# A machine's confext, for `just test-uki`: a user, & its password from a credential. It isn't published
+[confext.test-user]
+file = "test-user"

@@ -5,3 +5,4 @@ env=$(/usr/lib/systemd/user-environment-generators/30-systemd-environment-d-gene
 schemas=$(sed -n 's/^GSETTINGS_SCHEMA_DIR=//p' <<< "$env")
 [[ $schemas == /usr/share/workstation-sysext/glib-2.0/schemas* ]]
 XDG_DATA_DIRS=/none GSETTINGS_SCHEMA_DIR=$schemas gsettings list-keys org.gnome.nautilus.preferences > /dev/null
+[[ -x /usr/bin/gnome-disks ]]
