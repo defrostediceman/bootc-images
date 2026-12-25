@@ -1,3 +1,0 @@
-# starts its units on a merge at runtime: homebrew-setup makes the prefix there & then
-reload=1
-restart=homebrew-setup.service

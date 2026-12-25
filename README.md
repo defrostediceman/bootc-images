@@ -9,13 +9,7 @@ How a machine fits together, from boot to updates: [how a novatron machine works
 | `ghcr.io/defrostediceman/novatron/fedora/server:45`, [sealed](#sealed-images) | amd64, arm64 |
 | `ghcr.io/defrostediceman/novatron/fedora/workstation:45`, [sealed](#sealed-images) | amd64, arm64 |
 | `ghcr.io/defrostediceman/novatron/fedora/sysext/nvidia:<kernel>` | amd64 |
-| `ghcr.io/defrostediceman/novatron/fedora/sysext/workstation:45-<arch>` | x86-64, arm64 |
-| `ghcr.io/defrostediceman/novatron/fedora/sysext/homebrew:45-<arch>` | x86-64, arm64 |
-| `ghcr.io/defrostediceman/novatron/fedora/sysext/cockpit:45-<arch>` | x86-64, arm64 |
-| `ghcr.io/defrostediceman/novatron/fedora/sysext/network:45-<arch>` | x86-64, arm64 |
-| `ghcr.io/defrostediceman/novatron/fedora/sysext/firmware:45-<arch>` | x86-64, arm64 |
-| `ghcr.io/defrostediceman/novatron/fedora/sysext/bench:45-<arch>` | x86-64, arm64 |
-| `ghcr.io/defrostediceman/novatron/fedora/sysext/hardware:45-<arch>` | x86-64, arm64 |
+| `ghcr.io/defrostediceman/novatron/fedora/sysext/NAME:45-<arch>`, for each of the other [sysexts](#sysexts) | x86-64, arm64 |
 
 ## Fedora
 
@@ -331,8 +325,9 @@ debug level. Users from sysusers get no subordinate IDs, so the base ships `/etc
 sysexts & confexts merge only if they are disk images whose dm-verity root hash is signed for a certificate the machine
 trusts: the image policy is `root=signed+absent:usr=signed+absent` for sysexts and `root=signed+absent` for confexts
 (`/usr/lib/systemd/{sysext,confext}.conf.d/60-signed.conf`), in the initramfs too. A plain file system, an image with
-unsigned verity or one signed for another certificate is refused, and a refused image never merges. The
-[ext action](https://github.com/defrostediceman/actions) builds & signs them. Directories in `/var/lib/extensions` are not
+unsigned verity or one signed for another certificate is refused, and a refused image never merges.
+[extendah](https://github.com/defrostediceman/extendah) builds & signs them (nvidia's, the
+[ext action](https://github.com/defrostediceman/actions)). Directories in `/var/lib/extensions` are not
 disk images, & no policy covers them.
 
 One refused image can stop the others of its kind, as the VM test shows:
@@ -399,6 +394,124 @@ need a key of your own.
 
 ## Sysexts
 
+A sysext adds programs to `/usr` without a new image. [extendah.toml](extendah.toml) says which there are and what each one is
+made of, and [extendah](https://github.com/defrostediceman/extendah) builds, tests, signs and publishes them. Only
+[nvidia](#nvidia) is made another way, as it is for one kernel.
+
+| Sysext | What it is for |
+|---|---|
+| [`workstation`](#workstation-1) | Files, Disks, Ghostty, Firefox Beta and GNOME extensions, for the workstation image alone |
+| [`homebrew`](#homebrew) | Homebrew: command line tools that Fedora lacks |
+| [`cockpit`](#cockpit) | looking after a machine from a browser, with pages for virtual machines and the firewall, and QEMU |
+| `crampon` | [containers from OCI images](https://github.com/defrostediceman/crampon), with systemd-nspawn |
+| `spawnah` | [virtual machines and containers](https://github.com/defrostediceman/spawnah). For machines it needs the `cockpit` sysext too, which has QEMU: `spawnah check` says what is missing |
+| [`network`](#network-firmware-bench--hardware) | a router, a WireGuard tunnel, a Wi-Fi client or access point |
+| [`firmware`](#network-firmware-bench--hardware) | a machine on real hardware: the server image has no firmware |
+| [`hardware`](#network-firmware-bench--hardware) | a machine on real hardware: its network cards, PCI devices, board and interrupts |
+| [`bench`](#network-firmware-bench--hardware) | a hardware bench: phones and boards over USB, SD cards through a USB-SD-Mux |
+
+A machine names the ones it wants in its [stowah](https://github.com/defrostediceman/stowah) configuration, and stowah keeps
+them up to date:
+
+```toml
+[sysext.network]
+image = "ghcr.io/defrostediceman/novatron/fedora/sysext/network:45-x86-64"
+key = "/usr/share/pki/sigstore/novatron.pub"
+```
+
+**The tag.** `tag` at the top of extendah.toml says where they are published. Machines read `45`, as `45-x86-64` or `45-arm64`.
+Under any other tag, such as `next`, they are built and published in the same way, but no machine takes them unless its
+configuration names that tag. That is how to try a big change on one machine first. For now it is `next`: crampon and spawnah
+have no `45` yet, and the other sysexts on machines stay as they are.
+
+### Add one
+
+If Fedora has it as a package, two lines in extendah.toml and a test are enough:
+
+```toml
+[sysext.scan]
+packages = ["nmap"]
+```
+
+The test is `extensions/scan/test`, a bash script that runs where the sysext is merged, and fails if any command in it does. Here
+`nmap --version` would do. `just lint` refuses a sysext that has none.
+
+Only what the packages add to `/usr` goes in. The build lists what it leaves out, such as files in `/etc`: if the program needs
+one, a machine gives it in its confext. Files of your own, or a `Containerfile`, go in the same folder as the test.
+[extendah's README](https://github.com/defrostediceman/extendah) explains every setting and file.
+
+### Build and test one by hand
+
+You need `podman` and `just`. These are the commands that CI runs:
+
+```sh
+just ext build network      # leaves it in output/network-x86-64
+just ext test network       # merges it in a container of the published image, and runs its test. It asks for your password
+just ext show network       # lists what is in it
+just ext each build test    # builds and tests all of them
+```
+
+`just ext` fetches extendah at the commit that [sysexts.yaml](.github/workflows/sysexts.yaml) names, so both are always the same
+version. For a newer one, change the commit there, in both places. The test's note about signing is expected: CI signs them when it
+publishes.
+
+`cockpit`, `homebrew` and `workstation` can also be booted in a virtual machine, which shows whether SELinux and the services
+agree. That needs KVM, QEMU and OVMF:
+
+```sh
+just ext build cockpit
+just boot cockpit                                 # on the published image
+just build                                        # or on one built here, to try a change to it
+just image=localhost/fedora-bootc boot cockpit
+```
+
+For workstation, the last two are `just build && just build-workstation` and
+`just workstation=localhost/fedora-bootc-workstation boot workstation`.
+
+### How a change reaches the machines
+
+A pull request that touches extendah.toml or `extensions/` starts the workflow
+[Sysexts](.github/workflows/sysexts.yaml). It builds and tests every sysext on both architectures, and boots those three on
+x86-64. On `main` it then signs and publishes them. It also runs every night, for Fedora's updates. One that comes out the same
+isn't published again, so machines download only what changed. If one fails, none is published until it is fixed.
+
+- **Look at its checks before you merge.** GitHub doesn't wait for them. The two that `main` requires, `lint` and `ci`, belong to the
+  images, and the sysexts' can't be required, as most pull requests don't start them.
+- A change to the images or the justfile doesn't start it. To try one with the sysexts, boot them on an image built here, as above.
+
+### A new release of crampon, spawnah or cockpit-machined
+
+extendah.toml has the version of each, with its project in a comment behind it:
+
+```toml
+version = "0.19.22" # defrostediceman/spawnah
+```
+
+Renovate looks for releases every few hours. It opens a pull request with the new version, and merges it itself once every check
+is green, the sysexts' too. If one is red, the pull request stays open and is assigned to you, and the machines keep what they have. You
+can also change the version yourself. The build only takes RPMs of that version, signed with
+[our key](extensions/RPM-GPG-KEY-defrostediceman).
+
+### Hold a version, or go back
+
+- **To hold one of the three:** delete the comment behind its version. Renovate no longer sees it.
+- **To go back on one machine, at once:** `run0 stowah rollback sysext.NAME`. It keeps the previous version until a newer one
+  is published.
+- **To go back on every machine:** put the older version in extendah.toml, delete its comment, and merge. For a Fedora
+  package, name its version: `"dnsmasq-2.93-2.fc45"`. `dnf list --showduplicates dnsmasq` shows which there are.
+
+### When the published image is behind
+
+Sysexts are built on the published images. If a build stops with `they replace packages the OS has`, a package needs something
+newer than the image holds. Each new Cockpit does this, about every two weeks: it needs `cockpit-ws-selinux` of its own version,
+and that is in the image. Nothing is broken, as machines keep what they have. But no sysext is published until the image has caught
+up, and new releases of the three projects wait too.
+
+1. Make a new image. If Renovate has a pull request for `fedora-bootc`, merge it: it doesn't start the sysexts' checks, so they can't
+   hold it up. If there is none, run the workflow Build on `main` by hand. It also runs every Friday.
+2. Once Build has published the image, run Sysexts on `main` by hand, or wait for the night.
+3. If a pull request is waiting, run its failed checks again.
+
 ### nvidia
 
 The NVIDIA driver for one kernel of the image, built with it, as a [systemd-sysext](https://www.freedesktop.org/software/systemd/man/latest/systemd-sysext.html):
@@ -438,16 +551,13 @@ With [stowah](https://github.com/defrostediceman/stowah), which links it as `/va
 ```toml
 [sysext.nvidia]
 image = "ghcr.io/defrostediceman/novatron/fedora/sysext/nvidia:{kernel}"
-key = "/usr/share/pki/cosign.pub"
+key = "/usr/share/pki/sigstore/novatron.pub"
 kernel = true
 ```
 
 ### workstation
 
-The applications the [workstation](#workstation) leaves out, as a sysext for it: an OCI artifact holding
-`workstation-<hash>-<arch>.raw`, signed as nvidia's is, tagged `<hash>-<arch>`, published once & never moved, and
-`45-<arch>`, which follows the newest. The hash covers its packages' versions, the workstation's it was built on & [sysexts/workstation](sysexts/workstation),
-so a rebuild that changes nothing publishes nothing new.
+The applications the [workstation](#workstation) leaves out, as a sysext for it alone.
 
 | What | From | Key |
 |---|---|---|
@@ -457,32 +567,21 @@ so a rebuild that changes nothing publishes nothing new.
 | Firefox Beta | [Mozilla's RPM repository](https://packages.mozilla.org/rpm/firefox) | `14F2 6682 D091 6CDD 81E3 7B6D 61B7 B526 D98F 0353` |
 | GNOME Extensions & the extensions AppIndicator, Background Logo, Blur my Shell, Caffeine, Dash to Dock, Just Perfection & Launch new instance, installed but not turned on | Fedora | Fedora's |
 
-- The two keys are checked against the SHA-256 pinned in [its Containerfile](sysexts/workstation/Containerfile), then
-  by fingerprint, & each repository gives only its own package. A key that changes fails the build until the pin is
+- The two keys are checked against the SHA-256 pinned in [its Containerfile](extensions/workstation/Containerfile),
+  & each repository gives only its own package. A key that changes fails the build until the pin is
   bumped.
 - It holds what the packages add to the workstation, & no package of the workstation's may change. It carries
   `ID=novatron-workstation` & `VERSION_ID=45`, no `SYSEXT_LEVEL`: it merges on the workstation only, whose `os-release`
   has `ID_LIKE=novatron-workstation`, whatever its kernel, & outlives kernel updates. The plain base refuses it.
-- Units the packages' scriptlets enable are enabled from `/usr/lib` instead of `/etc`. A package that adds an SELinux
-  module, or links units otherwise, fails the build.
 - Its GSettings schemas are compiled in `/usr/share/workstation-sysext/glib-2.0/schemas`, which sessions get as
   `GSETTINGS_SCHEMA_DIR` from `environment.d`, as a sysext cannot rebuild the base's. It carries the hicolor icon cache
   with its icons in it.
-- Ghostty's themes whose names hold spaces are left out, as the packer refuses such paths. The rest ship. Put others in
-  `~/.config/ghostty/themes`.
 - LocalSearch's autostart file, in `/etc`, is left out: Files starts it over D-Bus.
-
-```toml
-[sysext.workstation]
-image = "ghcr.io/defrostediceman/novatron/fedora/sysext/workstation:45-x86-64"
-key = "/usr/share/pki/cosign.pub"
-```
 
 ### homebrew
 
-[Homebrew](https://brew.sh) for the base & the workstation, published as the workstation sysext is, as
-`homebrew:<hash>-<arch>` & `homebrew:45-<arch>`. It holds Homebrew 7.0.21 (commit `013bf00d`, pinned & checked in
-[its Containerfile](sysexts/homebrew/Containerfile)), with git & tar, which Homebrew needs & the base lacks. Formulae
+[Homebrew](https://brew.sh) for the base & the workstation. It holds Homebrew, at the commit pinned in
+[its Containerfile](extensions/homebrew/Containerfile), with git & tar, which Homebrew needs & the base lacks. Formulae
 come from [stowah](https://github.com/defrostediceman/stowah), not from the sysext.
 
 - `homebrew-setup.service` clones Homebrew into `/home/linuxbrew/.linuxbrew` the first time the sysext merges, & never
@@ -503,7 +602,7 @@ come from [stowah](https://github.com/defrostediceman/stowah), not from the syse
 # before the brew items, so the first sync has Homebrew
 [sysext.homebrew]
 image = "ghcr.io/defrostediceman/novatron/fedora/sysext/homebrew:45-x86-64"
-key = "/usr/share/pki/cosign.pub"
+key = "/usr/share/pki/sigstore/novatron.pub"
 
 [brew.tools]
 file = "/etc/Brewfile"
@@ -512,26 +611,20 @@ user = "linuxbrew"
 
 ### cockpit
 
-[Cockpit](https://cockpit-project.org) for the base & the workstation, published as the workstation sysext is, as
-`cockpit:<hash>-<arch>` & `cockpit:45-<arch>`, with the machined & nftables pages of
-[cockpit-machined](https://github.com/defrostediceman/cockpit-machined). The hash covers every package's version, so a
-new plugin release or Fedora update publishes a new one at the next weekly or push build.
+[Cockpit](https://cockpit-project.org) for the base & the workstation, with two pages of
+[cockpit-machined](https://github.com/defrostediceman/cockpit-machined): `cockpit-machined` (machines, containers, networkd,
+extensions & units) & `cockpit-nftables` (firewall).
 
-| What | From | Key |
-|---|---|---|
-| Cockpit: `cockpit-ws`, `cockpit-bridge`, `cockpit-system`, `cockpit-storaged` & `cockpit-podman` | Fedora | Fedora's |
-| `cockpit-machined` (machines, containers, networkd, extensions & units) & `cockpit-nftables` (firewall) | the newest [release](https://github.com/defrostediceman/cockpit-machined/releases) | `E331 9381 AA1F 348D 6017 2DD3 B390 9256 06D8 4E2C D2B8 793B 439F 6918 EF6E BB26` |
-
-- The plugins follow their newest release, gated on their signature only: the key is checked against the SHA-256 pinned in
-  [its Containerfile](sysexts/cockpit/Containerfile) & by fingerprint, & each RPM must be signed by it, checked against
-  that key alone. A key that changes, or an unsigned RPM, fails the build.
-- It holds what the packages add to the base, QEMU too, which `cockpit-machined` needs for vmspawn, & no package of the
-  base's may change. `swtpm-tools` gives a guest a virtual TPM (`swtpm` is in the base image, as its SELinux module needs it) & `virtiofsd` a
-  shared folder. It carries `ID=fedora` & `VERSION_ID=45`, so it merges on the base & the workstation, whatever the kernel.
+- [extendah.toml](extendah.toml) has the version of cockpit-machined & the Fedora packages: Cockpit's own, then what the two
+  pages need. QEMU is for vmspawn, `swtpm-tools` gives a guest a virtual TPM (`swtpm` is in the base image, as its SELinux
+  module needs it) & `virtiofsd` a shared folder. Nothing checks what the release's RPMs ask for, so if a new one needs
+  another package, add it there.
 - `cockpit.socket` is enabled from `/usr`, so Cockpit listens on 9090 from the first boot with it, or after
   `systemctl start cockpit.socket` once a refresh merged it. The firewall still drops 9090: a machine opens it in its confext.
 - Cockpit's PAM service is in `/usr/lib/pam.d`, & refuses root from `/usr/share/cockpit-sysext/disallowed-users`, as
-  Cockpit's own scriptlet would from `/etc`. `/etc/cockpit/disallowed-users` still refuses more.
+  Cockpit's own scriptlet would from `/etc`. `/etc/cockpit/disallowed-users` still refuses more. It is
+  [a copy](extensions/cockpit/usr/lib/pam.d/cockpit) of the package's with one line added, so if Fedora changes its own, change
+  this one too.
 - Cockpit runs confined: its SELinux module (`cockpit-ws-selinux`) is in the base image, as a sysext cannot load
   policy, & each session moves into its user's SELinux context.
   `cockpit-selinux` is left out too: it needs setroubleshoot & auditd, with their configuration in `/etc`, which the
@@ -540,28 +633,16 @@ new plugin release or Fedora update publishes a new one at the next weekly or pu
   `inet novatron`: neither flushes the ruleset or touches the other's table. A packet is dropped if either table drops it,
   so a rule on the Firewall page cannot let in what novatron's table drops, only keep out more. Ports are opened in
   `/etc/novatron/firewall.d`.
-- `qemu-bridge-helper` is left out, as the packer refuses setuid files from packages.
+- `qemu-bridge-helper` isn't setuid, as no extension may hold such a program.
+- To reach Cockpit from the network, a machine's confext has `/etc/novatron/firewall.d/cockpit.nft`:
 
-```toml
-[sysext.cockpit]
-image = "ghcr.io/defrostediceman/novatron/fedora/sysext/cockpit:45-x86-64"
-key = "/usr/share/pki/cosign.pub"
-```
+  ```nft
+  add rule inet novatron machine tcp dport 9090 accept
+  ```
 
 ### network, firmware, bench & hardware
 
-Sysexts of Fedora packages alone, published as the cockpit sysext is. Each is a list of packages in
-`sysexts/<name>/packages`, built by [one recipe](sysexts/packages.Containerfile) that ships what the packages add to the base
-under `/usr`, & no package of the base's may change. Their files in `/etc` that `sysexts/<name>/etc-left-out` names are left
-out, as a machine's confext gives them or nothing needs them; any other fails the build. `sysexts/<name>/test` runs once the
-sysext merges.
-
-| Sysext | Packages | For |
-|---|---|---|
-| `network` | `dnsmasq`, `hostapd`, `wpa_supplicant`, `wireguard-tools`, `iproute-tc`, `iw`, `wireless-regdb`, `tcpdump` | a router, a WireGuard tunnel, a Wi-Fi client or access point |
-| `firmware` | `linux-firmware`, `intel-gpu-firmware`, `amd-gpu-firmware`, `iwlwifi-mvm-firmware`, `realtek-firmware` | a machine on real hardware: the server image has no firmware |
-| `bench` | `android-tools`, `python3-usbsdmux` | a machine on a hardware bench: phones & boards over USB (`adb`, `fastboot`), SD cards through a USB-SD-Mux |
-| `hardware` | `ethtool`, `pciutils`, `dmidecode`, `irqbalance` | a machine on real hardware: its network cards & SFP modules, PCI devices, board & interrupts |
+Fedora packages alone, listed in [extendah.toml](extendah.toml).
 
 - Their units are not enabled: a machine enables what it uses in its confext, with its configuration.
   irqbalance is the exception: it needs none, & starts at boot, or with `systemctl start irqbalance` after a runtime
@@ -573,20 +654,14 @@ sysext merges.
 - Firmware in a sysext reaches the kernel once it merges, which is in the initramfs on a sealed image, so a driver that
   loads before then finds none.
 
-& in the machine's confext, `/etc/novatron/firewall.d/cockpit.nft`, to reach it from the network:
-
-```nft
-add rule inet novatron machine tcp dport 9090 accept
-```
-
 ## Signatures
 
-Images are signed with [cosign.pub](cosign.pub). To accept only signed ones, put this in `/etc/containers/policy.json`, under
-`transports`, `docker`:
+Images are signed with [cosign.pub](cosign.pub), & a novatron machine takes no others from here. For another machine to do the
+same, copy the key there as `/etc/pki/novatron.pub` & put this in `/etc/containers/policy.json`, under `transports`, `docker`:
 
 ```json
 "ghcr.io/defrostediceman/novatron/fedora/server": [
-  {"type": "sigstoreSigned", "keyPath": "/usr/share/pki/cosign.pub", "signedIdentity": {"type": "matchRepository"}}
+  {"type": "sigstoreSigned", "keyPath": "/etc/pki/novatron.pub", "signedIdentity": {"type": "matchRepository"}}
 ]
 ```
 
@@ -610,29 +685,15 @@ that certificate as a MOK, & checks that shim & systemd-boot started the UKI, wi
 `just build-workstation` builds the workstation on the built image. `just workstation-check` checks that it has the
 base's kernel, modules, `os-release` & extension policy, & that its initramfs holds all the base's does. `just
 test-workstation [RAW CERT]...` boots it in a VM and checks GDM, NetworkManager, resolved, Flathub, preinstall, fwupd & the GNOME defaults, and that each
-sysext RAW is refused until its CERT is trusted, then merges: the pull requests' run gives it the nvidia & workstation
-sysexts.
+sysext RAW is refused until its CERT is trusted, then merges: Build gives it the nvidia sysext, & `just boot workstation` the
+workstation's.
 
-Each folder in `sysexts/` is a sysext, & CI builds, signs, tests & publishes every one, for amd64 & arm64. To add one of
-Fedora packages, make a folder, its name in lowercase letters:
-
-| File | |
-|---|---|
-| `packages` | the packages, one a line. Without it, a `Containerfile` of its own builds the tree, as cockpit's does |
-| `test` | a bash script, run where the sysext has merged: any command that fails fails it |
-| `ext` | optional: `reload=1` to have systemd reload as it merges at runtime, `restart="UNIT..."` to restart units then, `id=novatron-workstation` for the workstation alone |
-| `etc-left-out` | optional: the packages' files in `/etc` that aren't needed, as patterns. Any other fails the build |
-| `usr/` | optional: files of its own |
-
-`just sysext-tree NAME OUT`, `just sysext-pack NAME OUT` & `just sysext-test NAME OUT/NAME-*.raw OUT/verity.crt` do it by
-hand on the built images, or on the images `TEST_IMAGE` & `WORKSTATION_IMAGE` name, such as the published ones. The test
-merges it in a container: it must be refused without its certificate, be labelled, & find all its libraries.
-`just test-homebrew RAW CERT` & `just test-cockpit RAW CERT` boot the base too, merge theirs at runtime, then boot again with
-it merged in the initramfs: `brew update` & a formula stowah installs, & Cockpit answering on 9090, with a user let in, root
+[Sysexts](#sysexts) says how to build, test & boot those. `just boot` merges homebrew & cockpit at runtime, then boots again with
+them merged in the initramfs: `brew update` & a formula stowah installs, & Cockpit answering on 9090, with a user let in, root
 not, & the firewall shut until a rule in `/etc/novatron/firewall.d` opens it.
 
-A pull request builds what it needs: for sysexts of Fedora packages, those alone, on the published server image; for
-documents, nothing; for anything else, everything. `main` builds everything. Its one required check is `ci`.
+A pull request must pass `lint` & `ci`, which says that everything the change needed has passed. The sysexts have
+[checks of their own](#how-a-change-reaches-the-machines).
 
 `just nvidia` builds the nvidia sysext for the built image, packs & signs it with the
 [ext action](https://github.com/defrostediceman/actions)'s recipes (from `main`;

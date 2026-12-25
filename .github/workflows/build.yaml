@@ -3,6 +3,7 @@ on:
   pull_request:
   push:
     branches: [main]
+    paths-ignore: [extendah.toml, extensions/**, .github/workflows/sysexts.yaml] # sysexts.yaml publishes those
   schedule:
     - cron: "0 20 * * 5" # weekly, for upstream updates
   workflow_dispatch:
@@ -15,39 +16,23 @@ jobs:
   lint:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    steps:
-      - uses: defrostediceman/actions/checkout@main
-      - uses: defrostediceman/actions/setup-just@main
-      - run: just lint
-  # What the change needs: everything (`full`), the sysexts of Fedora packages it touches, or, for documents, nothing.
-  # Main always builds everything, as it publishes it
-  scope:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: read
     outputs:
-      needs: ${{ steps.scope.outputs.needs }}
+      skip: ${{ steps.scope.outputs.skip }}
     steps:
+      # a pull request is checked out merged into main, so its changes are those since the commit before
       - uses: defrostediceman/actions/checkout@main
-      - uses: defrostediceman/actions/setup-just@main
+        with:
+          fetch-depth: "2"
+      - run: just lint
+      # A pull request for documents or sysexts alone doesn't need the images built. Main always builds them, as it publishes them
       - id: scope
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR: ${{ github.event.pull_request.number }}
+        if: github.event_name == 'pull_request'
         run: |
-          set -euo pipefail
-          needs=full
-          if [[ -n $PR ]]; then
-              # both names of a renamed file; the API lists 3000 files at most
-              files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" -q '.[]|.filename, (.previous_filename // empty)')
-              (( $(wc -l <<< "$files") >= 3000 )) || needs=$(just scope <<< "$files")
-          fi
-          echo "needs=$needs" | tee -a "$GITHUB_OUTPUT"
+          if git diff --quiet HEAD^ HEAD -- . ':!README.md' ':!LICENSE' ':!docs' ':!renovate.json' \
+              ':!extendah.toml' ':!extensions' ':!.github/workflows/sysexts.yaml'; then echo "skip=true" | tee -a "$GITHUB_OUTPUT"; fi
   build:
-    needs: scope
-    if: needs.scope.outputs.needs == 'full'
+    needs: lint
+    if: "!needs.lint.outputs.skip"
     strategy:
       fail-fast: false
       matrix:
@@ -67,7 +52,6 @@ jobs:
       CAN_SIGN_EXTENSIONS: ${{ secrets.EXT_SIGNING_KEY != '' }}
     steps:
       - uses: defrostediceman/actions/checkout@main
-      - uses: defrostediceman/actions/setup-just@main
       # Ubuntu's own podman is too old for heredocs in a Containerfile.
       - uses: defrostediceman/actions/setup-podman@main
         with:
@@ -99,24 +83,9 @@ jobs:
         run: just nvidia-pack "$RUNNER_TEMP/nvidia"
       - if: matrix.arch == 'amd64'
         run: just nvidia-test "$RUNNER_TEMP"/nvidia/nvidia-*.raw "$RUNNER_TEMP/nvidia/verity.crt"
-      # Every other sysext in sysexts/: built with no key, then packed & signed (in a pull request with a test key), then checked
-      - run: just sysexts-trees "$RUNNER_TEMP/sysexts"
-      - env:
-          EXT_SIGNING_KEY: ${{ secrets.EXT_SIGNING_KEY }}
-        run: just sysexts-pack "$RUNNER_TEMP/sysexts"
-      - run: just sysexts-test "$RUNNER_TEMP/sysexts"
-      # merged at boot on the base: Homebrew is put in place & stowah installs a formula with it; Cockpit answers & logs in,
-      # & the firewall keeps 9090 shut until a machine opens it
+      # the workstation boots, & the nvidia sysext of the base's kernel merges on it
       - if: matrix.arch == 'amd64'
-        run: |
-          for n in homebrew cockpit; do
-              just "test-$n" "$RUNNER_TEMP/sysexts/$n/$n"-*.raw "$RUNNER_TEMP/sysexts/$n/verity.crt"
-          done
-      # the workstation boots, & the nvidia sysext of the base's kernel & the workstation sysext merge on it
-      - if: matrix.arch == 'amd64'
-        run: |
-          just test-workstation "$RUNNER_TEMP"/nvidia/nvidia-*.raw "$RUNNER_TEMP/nvidia/verity.crt" \
-              "$RUNNER_TEMP"/sysexts/workstation/workstation-*.raw "$RUNNER_TEMP/sysexts/workstation/verity.crt"
+        run: just test-workstation "$RUNNER_TEMP"/nvidia/nvidia-*.raw "$RUNNER_TEMP/nvidia/verity.crt"
       # a machine's confext, as a sealed install gets one: a user, & its password from a credential
       - id: confext
         if: matrix.arch == 'amd64'
@@ -164,51 +133,17 @@ jobs:
         run: |
           just push workstation "$GITHUB_SHA" ${{ matrix.arch }}
           just push fedora "$GITHUB_SHA" ${{ matrix.arch }}
-      - if: github.ref == 'refs/heads/main' && env.CAN_SIGN == 'true' && env.CAN_SIGN_EXTENSIONS == 'true'
-        run: just sysexts-push "$RUNNER_TEMP/sysexts" "$GITHUB_SHA"
-  # A pull request that touches only sysexts of Fedora packages: those alone, on the published server image
-  sysexts:
-    needs: scope
-    if: needs.scope.outputs.needs != 'full' && needs.scope.outputs.needs != ''
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {arch: amd64, runner: ubuntu-24.04}
-          - {arch: arm64, runner: ubuntu-24.04-arm}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    env:
-      SYSEXTS: ${{ needs.scope.outputs.needs }}
-      TEST_IMAGE: ghcr.io/defrostediceman/novatron/fedora/server:45
-    steps:
-      - uses: defrostediceman/actions/checkout@main
-      - uses: defrostediceman/actions/setup-just@main
-      - uses: defrostediceman/actions/setup-podman@main
-        with:
-          version: "6"
-      - run: just sysexts-trees "$RUNNER_TEMP/sysexts"
-      - run: just sysexts-pack "$RUNNER_TEMP/sysexts"
-      - run: just sysexts-test "$RUNNER_TEMP/sysexts"
   # The one check main requires: whatever the change needed passed, & nothing it needed was skipped
   ci:
     if: always()
-    needs: [lint, scope, build, sysexts]
+    needs: [lint, build]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - env:
-          NEEDS: ${{ toJSON(needs) }}
-        run: |
-          jq -e '
-              . as $n | (.scope.outputs.needs // "") as $s
-              | all(.lint, .scope; .result == "success")
-              and $n.build.result == (if $s == "full" then "success" else "skipped" end)
-              and $n.sysexts.result == (if $s == "full" or $s == "" then "skipped" else "success" end)' <<< "$NEEDS"
+      - run: ${{ needs.lint.result == 'success' && needs.build.result == (needs.lint.outputs.skip && 'skipped' || 'success') }}
   publish:
     needs: [ci]
-    # said in full, as a job skipped before it, such as `sysexts`, would skip this one too
-    if: ${{ !cancelled() && needs.ci.result == 'success' && github.ref == 'refs/heads/main' }}
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: publish
     timeout-minutes: 20
@@ -217,7 +152,6 @@ jobs:
       packages: write
     steps:
       - uses: defrostediceman/actions/checkout@main
-      - uses: defrostediceman/actions/setup-just@main
       - env:
           TOKEN: ${{ github.token }}
           KEY: ${{ secrets.SIGNING_PRIVATE_KEY }}
@@ -232,7 +166,5 @@ jobs:
           else
               echo "::warning::the nvidia sysext is not published: MOK_PRIVATE_KEY, MOK_CERT_DER or EXT_SIGNING_KEY is not set"
           fi
-          # & the sysexts of packages, so a machine never updates to an image whose sysexts are missing
-          just sysexts-publish "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just publish workstation "$GITHUB_SHA" "$RUNNER_TEMP/key"
           just publish fedora "$GITHUB_SHA" "$RUNNER_TEMP/key"

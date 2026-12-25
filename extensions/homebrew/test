@@ -1,6 +1,6 @@
 git --version
 [[ $(tar --version) == "tar (GNU tar)"* ]]
 # the pinned Homebrew, whole enough to clone
-commit=$(sed -n 's/^ARG BREW_COMMIT=//p' /sysext/Containerfile)
+commit=$(sed -n 's/^ARG BREW_COMMIT=//p' /src/Containerfile)
 [[ -n $commit && $(git -C /usr/share/homebrew/brew.git rev-parse stable) == "$commit" ]]
 git clone -q --branch stable file:///usr/share/homebrew/brew.git /tmp/brew

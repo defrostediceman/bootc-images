@@ -37,9 +37,9 @@ flowchart TB
   the defaults in `/etc`. It is generic: no users, passwords, SSH keys, hostname or registry login. It runs on a
   composefs root, & the UKI's command line carries the image's composefs digest, so every file in `/usr` is what was
   signed.
-- **Sysexts** add to `/usr` without a new image: the NVIDIA driver (one per kernel), the workstation's applications
-  (Files, Disks, Ghostty, Firefox Beta, GNOME extensions) & Homebrew. They are dm-verity disk images, signed, kept in
-  `/var/lib/extensions`.
+- **Sysexts** add to `/usr` without a new image: the NVIDIA driver (one per kernel), the workstation's applications,
+  Cockpit, Homebrew, tools & firmware for real hardware, & others, [listed in the README](../README.md#sysexts). They are
+  dm-verity disk images, signed, kept in `/var/lib/extensions`.
 - **One confext per machine** is that machine's `/etc`: its hostname, users, firewall openings, add-ons, network files,
   `stowah/config.toml`. It lives in a private repository, is signed the same way & kept in `/var/lib/confexts`. `/etc` stays
   writable while it is merged (`Mutable=yes`); what is written there goes to `/var/lib/extensions.mutable/etc`.
@@ -99,18 +99,16 @@ Four separate checks, each with its own key:
   the initramfs, & refuses to build with no certificate at all. The kernel is asked first, so anything signed by an
   enrolled MOK merges too. One refused image fails the whole boot-time merge of its kind, so a refused image must never
   reach those folders.
-- **Image signatures.** Published images & sysexts are signed with sigstore, key [cosign.pub](../cosign.pub). On `main`
-  the image does not enforce that yet: the README shows the `policy.json` & `registries.d` lines to add. *Coming in
-  PR #52 (open):* the image ships `/usr/share/containers/policy.json` requiring novatron's signature for
+- **Image signatures.** Published images & sysexts are signed with sigstore, key [cosign.pub](../cosign.pub). The
+  image ships `/usr/share/containers/policy.json` requiring novatron's signature for
   `ghcr.io/defrostediceman/novatron`, with the key at `/usr/share/pki/sigstore/novatron.pub` & a `registries.d` entry, so
   every machine checks its updates & sysexts from its first boot. An `/etc/containers/policy.json` would replace that
   file whole, so a machine that needs one must keep the novatron rule.
 - **stowah's own checks.** Every confext & sysext item needs a `key`; stowah verifies the sigstore signature, then mounts
   the image under the machine's image policy with only `/usr/lib/verity.d` (what the next boot will see), checks SELinux
   labels, merges it from `/run` & runs the item's `check`. Only then is it kept; a failure goes back to the previous
-  version at once, & a crash before that comes back up on it. The `key` file must exist on the machine: the README's
-  examples name `/usr/share/pki/cosign.pub`, which the image on `main` does not ship, so a machine provides it (PR #52
-  adds `/usr/share/pki/sigstore/novatron.pub`).
+  version at once, & a crash before that comes back up on it. The `key` file must exist on the machine: novatron's,
+  `/usr/share/pki/sigstore/novatron.pub`, is in the image.
 
 ## 4. Day 0: installing a machine
 
@@ -161,9 +159,13 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
   changes need no reboot.
 - **The images themselves.** `.github/workflows/build.yaml` builds both images on amd64 & arm64, boots the amd64 ones
   in QEMU with Secure Boot (`just test`, `just test-uki`, `just test-workstation`), seals them (`just seal-uki`) & on
-  `main` publishes the sysexts first, then the sealed images (`just publish`: signed with sigstore at a staging tag, then
-  moved to `45`). It runs on every push to `main` & weekly. Renovate follows the Fedora base's digest (never its next
-  release) & merges each new one once the boot tests pass.
+  `main` publishes the nvidia sysext of their kernel first, then the sealed images (`just publish`: signed with sigstore at a
+  staging tag, then moved to `45`). It runs weekly & on every push to `main`, but for one that only changes the other
+  sysexts. Renovate follows the Fedora base's digest (never its next release) & merges each new one once the boot tests pass.
+- **The other sysexts.** `.github/workflows/sysexts.yaml` builds what [extendah.toml](../extendah.toml) lists on the
+  published images, tests it, boots Cockpit, Homebrew & the workstation's in QEMU, & on `main` signs & publishes what came
+  out different. It runs when they change & every night. So a new image doesn't wait for them, nor they for it. The README
+  has [how to add one, hold one or go back](../README.md#sysexts), & what to do when the published image is too old for one.
 - **Audit.** `run0 novatron-audit` (or `--json`) reports `ok`, `WARN` or `FAIL` per check & changes nothing: Secure
   Boot, the UKI & shim, lockdown, TPM, kargs, sysctls, firewall, SSH, SELinux & denials, the container signature policy,
   bootc's images & timer, extension signatures, failed units, time sync, disk space & SMART, users, plus `/etc` drift
@@ -190,8 +192,8 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
    port it serves, `/etc/novatron/uki-addons` if any, `/etc/stowah/config.toml` (its own confext item first with a `check`,
    then sysexts such as `homebrew` before any `brew` items, Flatpaks, containers), sysctl or modprobe exceptions, &
    a bootc timer schedule if it should update itself.
-4. Build & sign the confext with the [ext action](https://github.com/defrostediceman/actions), for the certificate in
-   `/usr/lib/verity.d`, & push it with a sigstore signature.
+4. Build, sign & publish the confext with [extendah](https://github.com/defrostediceman/extendah), for the certificate in
+   `/usr/lib/verity.d`.
 5. Write `machine.toml`: hostname, user, password hash file (`openssl passwd -6`, no trailing newline), SSH public keys,
    the confext `.raw`.
 6. Provision: `novatron-provision disk` & `dd`, or `novatron-provision install /dev/DISK --machine ... -- --wipe` from a
