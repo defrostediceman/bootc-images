@@ -1008,7 +1008,8 @@ push name commit arch:
         (( $# == 1 )) && sbverify --cert /cert.pem "$1"'
     {{ podman }} push "${built%:*}:{{ sealed_tag }}" "$repo:{{ version }}-{{ commit }}-{{ arch }}"
 
-# Join the architectures of NAME's sealed image a commit has, sign them with KEY & then move VERSION to them
+# Join the architectures of NAME's sealed image a commit has, sign them with KEY, then move VERSION to them & name them by the
+# day too, VERSION-YYYYMMDD
 publish name commit key:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -1037,3 +1038,5 @@ publish name commit key:
     jq -n --arg repo "$repo" --arg key "$PWD/cosign.pub" '{default: [{type: "reject"}], transports: {docker: {($repo): [
         {type: "sigstoreSigned", keyPath: $key, signedIdentity: {type: "matchRepository"}}]}}}' > "$conf/policy.json"
     skopeo --policy "$conf/policy.json" --registries.d "$conf" copy --all "$staged" "docker://$repo:{{ version }}"
+    # by its day too, to go back to: no machine follows it
+    skopeo copy --all "$staged" "docker://$repo:{{ version }}-$(date +%Y%m%d)"
