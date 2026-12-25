@@ -43,8 +43,7 @@ _uki name:
 # this build. The certificate goes to OUT/mok.der. The UKI's PCR 11 is signed with PCR_PRIVATE_KEY (base64 PEM), so secrets
 # sealed to it unlock under any UKI that key signed; a test build signs it with a test key, & a build signed with the MOK
 # but without PCR_PRIVATE_KEY not at all, as a key that changed at every build would lock secrets out at every update.
-# A first install learns the image's composefs digest, which the UKI's command line carries; machines install &
-# update the sealed image.
+# Machines install & update the sealed image.
 seal-uki name out="output/uki":
     #!/usr/bin/env bash
     set -euo pipefail
@@ -52,7 +51,7 @@ seal-uki name out="output/uki":
     read -r built _ <<< "$uki"
     sealed=${built%:*}:{{ sealed_tag }} signed=${built%:*}-signed-boot:{{ version }}
     out=$(realpath -m "{{ out }}") keys=$(mktemp -d)
-    trap 'rm -rf -- "$keys"; sudo rm -f "$out/pass1.raw"' EXIT
+    trap 'rm -rf -- "$keys"' EXIT
     mkdir -p "$out" "$keys/EFI/Linux" "$keys/shim"
     if [[ -n ${MOK_PRIVATE_KEY:-} ]]; then
         base64 -d <<< "$MOK_PRIVATE_KEY" > "$keys/key"
@@ -81,7 +80,7 @@ seal-uki name out="output/uki":
     cp fedora/uki-addons.conf "$keys/addons.conf"
 
     # shim starts systemd-boot by the MOK, as it does the UKI, & shim-update puts shim in front of it at install. They &
-    # the add-ons go in /usr before the first install, which learns the digest of /usr
+    # the add-ons go in /usr before the UKI is made, as it holds the digest of /usr
     {{ podman }} run --rm --security-opt label=disable -v "$keys:/keys" "$built" bash -euo pipefail -c '
         dnf -yq install --setopt=install_weak_deps=False sbsigntools systemd-ukify > /dev/null
         case $(uname -m) in x86_64) arch=x64 ;; aarch64) arch=aa64 ;; esac
@@ -111,49 +110,17 @@ seal-uki name out="output/uki":
         > "$keys/Containerfile"
     {{ podman }} build --security-opt label=disable -t "$signed" -f "$keys/Containerfile" "$keys"
 
-    # no kargs: what this install writes is the UKI's command line
-    truncate -s 12G "$out/pass1.raw"
-    {{ podman }} run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
-        -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$out:/out" "$signed" \
-        bootc install to-disk --composefs-backend --allow-missing-verity --generic-image --skip-fetch-check --via-loopback /out/pass1.raw
-    {{ podman }} run --rm --privileged --security-opt label=disable -v /dev:/dev -v "$out:/out" -v "$keys:/keys" \
+    # bootc puts the digest of the image in /target & the arguments of its kargs.d on the command line, & ukify makes the UKI
+    {{ podman }} run --rm --security-opt label=disable --mount "type=image,src=$signed,dst=/target" -v "$keys:/keys" \
         "$signed" bash -euo pipefail -c '
         dnf -yq install --setopt=install_weak_deps=False sbsigntools systemd-ukify > /dev/null
-        dev=$(losetup -fP --show /out/pass1.raw)
-        mkdir /run/p
-        trap "umount /run/p 2> /dev/null || true; losetup -d $dev" EXIT
-        shopt -s nullglob
-        # the host makes the partition nodes after losetup returns
-        for _ in $(seq 50); do
-            parts=("$dev"p*)
-            (( ${#parts[@]} )) && break
-            sleep 0.2
-        done
-        (( ${#parts[@]} )) || { partx -u "$dev" || true; parts=("$dev"p*); }
-        (( ${#parts[@]} )) || { echo "no partitions on $dev:" >&2; lsblk "$dev" >&2; exit 1; }
-        entries=()
-        for p in "$dev"p*; do
-            mount -o ro "$p" /run/p 2> /dev/null || continue
-            entries=(/run/p/boot/loader/entries/*.conf /run/p/loader/entries/*.conf)
-            (( ${#entries[@]} )) && break
-            umount /run/p
-        done
-        (( ${#entries[@]} == 1 )) || { echo "not one boot entry in the first install: ${entries[*]}" >&2; exit 1; }
-        options=$(sed -n "s/^options //p" "${entries[0]}")
-        umount /run/p
-        digest=$(grep -oE "composefs(\.digest)?=[?]?[0-9A-Za-z:_-]*[0-9a-f]{64,128}" <<< "$options")
-        [[ -n $digest ]] || { echo "no composefs digest in: $options" >&2; exit 1; }
-        # root=UUID= is the disk'"'"'s: the root partition is found by its type
-        extra=$(tr " " "\n" <<< "$options" | grep -vE "^(rw|root=.*|composefs.*|)$" || true)
-        echo rw "$digest" $extra > /keys/cmdline
-        echo "the UKI'"'"'s command line: $(< /keys/cmdline)"
-        kver=$(ls /usr/lib/modules)
-        ukify build --linux "/usr/lib/modules/$kver/vmlinuz" --initrd "/usr/lib/modules/$kver/initramfs.img" \
-            --uname "$kver" --cmdline @/keys/cmdline --os-release @/usr/lib/os-release \
-            $([[ -e /keys/pcr.key ]] && echo --pcr-private-key /keys/pcr.key --pcr-public-key /keys/pcr.pem) \
-            --signtool sbsign --secureboot-private-key /keys/key --secureboot-certificate /keys/cert.pem \
-            --output "/keys/EFI/Linux/$kver.efi"
-        sbverify --cert /keys/cert.pem "/keys/EFI/Linux/$kver.efi"'
+        uki=/keys/EFI/Linux/$(ls /usr/lib/modules).efi
+        pcr=()
+        [[ ! -e /keys/pcr.key ]] || pcr=(--pcr-private-key /keys/pcr.key --pcr-public-key /keys/pcr.pem)
+        bootc container ukify --rootfs /target --allow-missing-verity -- "${pcr[@]}" --signtool sbsign \
+            --secureboot-private-key /keys/key --secureboot-certificate /keys/cert.pem --output "$uki"
+        sbverify --cert /keys/cert.pem "$uki"
+        ukify inspect "$uki" --section .cmdline:text'
     printf '%s\n' "FROM $signed" "COPY EFI /boot/EFI" > "$keys/Containerfile"
     {{ podman }} build --security-opt label=disable -t "$sealed" -f "$keys/Containerfile" "$keys"
     {{ podman }} run --rm "$sealed" bash -c 'ls /boot/EFI/Linux/*.efi'

@@ -222,10 +222,9 @@ initramfs & a command line with the composefs digest of the image, so the kernel
   `modprobe.d` is merged before the root's udev loads drivers, so they apply only where its driver does.
 - arm64 is built & its UKI checked, but only amd64 is booted in the tests: the arm64 runners have no KVM. There,
   shim is signed only by Microsoft's 2023 certificate (see [Secure Boot](#secure-boot)).
-- It is built in two passes: a first install of the image learns its digest, then the UKI is built, signed & copied
-  into `/boot/EFI/Linux`, which the digest leaves out. A UKI a test key signed is never published. Anything else added
-  after the first pass changes the digest & the image refuses to install, so the MOK-signed systemd-boot goes into
-  `/usr/lib/shim` before it.
+- The UKI is made last, by `bootc container ukify`, as it carries the image's digest, & is copied into `/boot/EFI/Linux`,
+  which the digest leaves out. Anything else added after it changes the digest & the image refuses to install, so the
+  MOK-signed systemd-boot goes into `/usr/lib/shim` before it. A UKI a test key signed is never published.
 
 ### A disk for one machine
 
