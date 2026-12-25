@@ -18,12 +18,14 @@ podman := if `id -u` == "0" { "podman" } else { "sudo env -u XDG_RUNTIME_DIR pod
 default:
     @just --list --unsorted
 
-# Build for this machine's architecture; ARGS go to podman
+# Build the server image, for this computer's architecture. ARGS go to podman
+[group('for you')]
 build *args:
     {{ podman }} build --pull=newer --cap-add=all --device /dev/fuse --security-opt label=disable {{ args }} \
         -t {{ TEST_IMAGE }} -f fedora/Containerfile fedora
 
-# Build the workstation on the built image; ARGS go to podman
+# Build the workstation image on the server image built here. ARGS go to podman
+[group('for you')]
 build-workstation *args:
     {{ podman }} build --security-opt label=disable --build-arg BASE={{ TEST_IMAGE }} {{ args }} \
         -t {{ WORKSTATION_IMAGE }} -f fedora-workstation/Containerfile fedora-workstation
@@ -38,14 +40,15 @@ _uki name:
         *) echo "no sealed UKI image for {{ name }}: fedora or workstation" >&2; exit 1 ;;
     esac
 
-# Seal the built image NAME, fedora or workstation, as its VERSION-uki: shim, then systemd-boot, the UKI add-ons of
-# fedora/uki-addons.conf & a UKI, all signed with MOK_PRIVATE_KEY (base64), the key of nvidia/mok.crt, else a test key made for
-# this build. The certificate goes to OUT/mok.der. The UKI's PCR 11 is signed with PCR_PRIVATE_KEY (base64 PEM), so secrets
-# sealed to it unlock under any UKI that key signed; a test build signs it with a test key, & a build signed with the MOK
-# but without PCR_PRIVATE_KEY not at all, as a key that changed at every build would lock secrets out at every update.
-# Machines install & update the sealed image.
+# Seal the built image NAME, fedora or workstation, for Secure Boot. The key's certificate goes to OUT/mok.der
+[group('for you')]
 seal-uki name out="output/uki":
     #!/usr/bin/env bash
+    # What it adds: shim, systemd-boot, the UKI add-ons of fedora/uki-addons.conf & a UKI. It signs them with MOK_PRIVATE_KEY
+    # (base64), the key of nvidia/mok.crt, or else with a test key made for this build.
+    # The UKI's PCR 11 is signed with PCR_PRIVATE_KEY (base64 PEM), so secrets sealed to it unlock under any UKI that key
+    # signed. A test build signs it with a test key. A build with the MOK but without PCR_PRIVATE_KEY doesn't sign it at all,
+    # as a key that changed at every build would lock secrets out at every update.
     set -euo pipefail
     uki=$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})
     read -r built _ <<< "$uki"
@@ -125,11 +128,13 @@ seal-uki name out="output/uki":
     {{ podman }} build --security-opt label=disable -t "$sealed" -f "$keys/Containerfile" "$keys"
     {{ podman }} run --rm "$sealed" bash -c 'ls /boot/EFI/Linux/*.efi'
 
-# Install NAME's sealed image, following its published tag, boot it in a VM with Secure Boot & CERT (DER) enrolled
-# as a MOK, & check over SSH that shim, systemd-boot & the signed UKI booted it, with the composefs digest from the UKI
+# Boot the sealed image NAME in a VM with Secure Boot & check it. CERT is the mok.der seal-uki made
+[group('for you')]
 test-uki name cert confext="" confext_cert="":
     #!/usr/bin/env bash
     # shellcheck disable=SC2016
+    # CERT is enrolled as a MOK, as an owner would. novatron-provision installs the image, with CONFEXT if there is one, to follow
+    # its published tag. The checks run over SSH.
     set -euo pipefail
     uki=$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})
     read -r built repo <<< "$uki"
@@ -268,7 +273,8 @@ test-uki name cert confext="" confext_cert="":
     EOF
     checks "$second_boot"
 
-# Install the built image to a disk, boot it in a VM with & without Secure Boot, & check it over SSH
+# Boot the server image built here in a VM, without & with Secure Boot, & check it over SSH
+[group('for you')]
 test:
     #!/usr/bin/env bash
     # shellcheck disable=SC2016,SC2024
@@ -627,11 +633,12 @@ test:
     reboot_vm
     checks "$recovered"
 
-# Check the built workstation against the built image, with no VM: it has the same kernel, modules, os-release &
-# extension policy, so what merges on the base, such as its kernel's nvidia sysext, merges on the workstation too. Its
-# initramfs is its own, with graphics firmware, but holds all that the base's does.
+# Check that the workstation has the server's kernel, modules & extension policy, with no VM
+[group('only CI')]
 workstation-check:
     #!/usr/bin/env bash
+    # So what merges on the server, such as its kernel's nvidia sysext, merges on the workstation too. The workstation's initramfs
+    # is its own, with graphics firmware, but holds all that the server's does.
     set -euo pipefail
     same() {
         {{ podman }} run --rm "$1" bash -c 'shopt -s nullglob; ls /usr/lib/modules; rpm -qa "kernel*" | sort
@@ -651,12 +658,13 @@ workstation-check:
     {{ podman }} image inspect -f '{{{{.Size}}' {{ TEST_IMAGE }} {{ WORKSTATION_IMAGE }} |
         { read -r base; read -r ws; echo "note size: the base $((base >> 20)) MiB, the workstation $((ws >> 20)) MiB"; }
 
-# Install the built workstation to a disk, boot it in a VM & check it over SSH. A sysext given as RAW CERT TEST, such as nvidia's
-# of the base's kernel, is refused until CERT is trusted, & then merges & passes TEST.
+# Boot the workstation image built here in a VM & check it over SSH, with sysexts too: RAW CERT TEST for each
+[group('for you')]
 [positional-arguments]
 test-workstation *exts:
     #!/usr/bin/env bash
     # shellcheck disable=SC2016
+    # A sysext has to be refused until its CERT is trusted, & then merge & pass its TEST.
     set -euo pipefail
 
     # shellcheck source=tests/vm.sh
@@ -780,10 +788,12 @@ test-workstation *exts:
     done
     checks "$with_exts"
 
-# extendah, at the commit CI uses: `just ext build bench`, `just ext test bench`
+# Build & test a sysext: `just ext build bench`, `just ext test bench`. More: `just ext --list`
+[group('for you')]
 [no-cd]
 ext *args:
     #!/usr/bin/env bash
+    # extendah's justfile, at the commit CI uses
     set -euo pipefail
     ref=$(grep -ohP 'defrostediceman/extendah@\K\w+' {{ quote(justfile_directory()) }}/.github/workflows/*.yaml | sort -u)
     file={{ quote(cache_directory()) }}/extendah/$ref.just
@@ -791,20 +801,23 @@ ext *args:
     exec {{ quote(just_executable()) }} -f "$file" -d . {{ args }}
 
 # What the published nvidia sysext is made of, as a version: its files, & the certificates & key that machines trust it by
+[group('only CI')]
 nvidia-version:
     @git rev-parse HEAD:nvidia/{extendah.toml,mok.crt,extensions/nvidia/{Containerfile,usr}} \
         HEAD:fedora/system-files/usr/lib/verity.d/novatron-ext.crt HEAD:cosign.pub | sha256sum | cut -c1-12
 
-# `just ext COMMAND nvidia`, on the workstation built here: as root, whose podman has it
+# Build or test the nvidia sysext on the workstation built here: `just nvidia build`, `just nvidia test`
+[group('for you')]
 nvidia command:
     [[ {{ command }} != publish ]] || ! grep TEST-KEY nvidia/output/nvidia-x86-64/files.txt # Secure Boot refuses its modules
     version=$({{ just_executable() }} nvidia-version) && cd nvidia && sudo env -u XDG_RUNTIME_DIR \
         EXTENDAH_BASE={{ WORKSTATION_IMAGE }} EXTENDAH_VERSION="$version" {{ just_executable() }} ext {{ command }} nvidia
 
-# Fetch the published nvidia sysext to output/nvidia.raw, if it is of this version & for the kernel of the image built here.
-# That image fetches it, so one a machine wouldn't take, such as an unsigned one, is an error
+# Fetch the published nvidia sysext to output/nvidia.raw, if it is of this version & for this image's kernel
+[group('only CI')]
 nvidia-fetch:
     #!/usr/bin/env bash
+    # The image built here fetches it, so one a machine wouldn't take, such as an unsigned one, is an error
     set -euo pipefail
     mkdir -p output && rm -f output/nvidia.raw
     {{ podman }} run --rm -i --security-opt label=disable -v "$PWD/output:/output" -e repo={{ sysexts }}/nvidia \
@@ -821,7 +834,8 @@ nvidia-fetch:
     echo "$image is not published as version $version yet: build it"
     EOF
 
-# Boot cockpit, homebrew, workstation or nvidia, as `just ext build NAME` left it, in a VM of the published image
+# Boot a sysext built here in a VM of the published image & check it: cockpit, homebrew, workstation or nvidia
+[group('for you')]
 boot name:
     #!/usr/bin/env bash
     # shellcheck disable=SC2016
@@ -962,6 +976,8 @@ boot name:
     reach || { echo "FAIL a machine's rule in /etc/novatron/firewall.d does not let Cockpit in" >&2; exit 1; }
     echo "ok   a machine's rule in /etc/novatron/firewall.d lets Cockpit in from outside"
 
+# Find mistakes in the scripts & the tests: takes seconds
+[group('for you')]
 lint:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -986,7 +1002,7 @@ lint:
         for v in cockpit_runtime cockpit_at_boot homebrew_runtime homebrew_at_boot; do
             printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
         done'
-    shellcheck="{{ podman }} run --rm --security-opt label=disable -v $PWD:/src:ro -w /src
+    shellcheck="podman run --rm --security-opt label=disable -v $PWD:/src:ro -w /src
         docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
     $shellcheck -x .test.sh .test-workstation.sh .boot.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
         fedora/system-files/usr/bin/novatron-provision fedora/system-files/usr/bin/novatron-audit \
@@ -995,11 +1011,12 @@ lint:
         fedora/system-files/etc/profile.d/usr-lib-profile.sh
     $shellcheck -e SC2016,SC2154,SC2329 .checks-*.sh
 
-# Push NAME's sealed image as the commit's for ARCH, unsigned, for the publish job; only if its UKI is signed by the key of
-# nvidia/mok.crt
+# Push the sealed image NAME, not signed yet, as COMMIT's for ARCH: `publish` takes it from there
+[group('only CI')]
 push name commit arch:
     #!/usr/bin/env bash
     set -euo pipefail
+    # only with a UKI the key of nvidia/mok.crt signed, never a test key's
     uki=$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})
     read -r built repo <<< "$uki"
     {{ podman }} run --rm -v "$PWD/nvidia/mok.crt:/cert.pem:ro" --security-opt label=disable "${built%:*}:{{ sealed_tag }}" bash -euo pipefail -c '
@@ -1008,8 +1025,8 @@ push name commit arch:
         (( $# == 1 )) && sbverify --cert /cert.pem "$1"'
     {{ podman }} push "${built%:*}:{{ sealed_tag }}" "$repo:{{ version }}-{{ commit }}-{{ arch }}"
 
-# Join the architectures of NAME's sealed image a commit has, sign them with KEY, then move VERSION to them & name them by the
-# day too, VERSION-YYYYMMDD
+# Sign COMMIT's image NAME with KEY, move the tag VERSION to it, & name it VERSION-YYYYMMDD too
+[group('only CI')]
 publish name commit key:
     #!/usr/bin/env bash
     set -euo pipefail
