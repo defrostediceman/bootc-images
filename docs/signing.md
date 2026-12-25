@@ -16,10 +16,11 @@ signed.
 - **Measured boot:** the UKI carries a signature of the PCR 11 values it measures to, made with the secret
   `PCR_PRIVATE_KEY` (unset, the UKI is not signed for PCR 11, & a test build signs it with a test key).
   Its public half is `/usr/lib/systemd/tpm2-pcr-public-key.pem`, where `systemd-creds` & `systemd-cryptenroll` look for
-  it, so a secret sealed with `systemd-creds encrypt --with-key=tpm2 --tpm2-pcrs=7` binds to Secure Boot's state & to
-  any UKI that key signed: it keeps unlocking across updates, & not under anything else. Re-seal secrets sealed to
-  PCR 7 alone once a machine runs a UKI signed for PCR 11. `novatron-provision --seal` binds to it too, as the image
-  it runs from carries the key: a new `PCR_PRIVATE_KEY` means re-sealing every secret, so keep it backed up.
+  it. So a secret sealed with `systemd-creds encrypt --with-key=tpm2-with-public-key --tpm2-pcrs=7` binds to Secure Boot's
+  state & to any UKI that key signed: it keeps unlocking across updates, & not under anything else. A new
+  `PCR_PRIVATE_KEY` means sealing every such secret again, so keep it backed up.
+  With `--with-key=tpm2` it would bind to Secure Boot's state alone, & `novatron-provision --seal` binds to the TPM alone:
+  seal such a secret again on the machine.
 - `shim-update.service` keeps shim & systemd-boot current, & machines follow their `45`, so each `bootc upgrade` brings a new signed UKI.
 - The command line holds `rw`, the hardening arguments of `/usr/lib/bootc/kargs.d` & the digest, in bootc's present form
   (`composefs.digest=`) & in its older one (`composefs=`), which it tries next. The root partition is found by its type.

@@ -73,7 +73,7 @@ in `/etc`: a machine with its confext removed is back to the image's defaults.
    not depend on the confext.
 6. **Measured boot.** The UKI measures itself into PCR 11 & carries a signature of the PCR 11 values it will reach,
    made with novatron's `PCR_PRIVATE_KEY`; the public half is `/usr/lib/systemd/tpm2-pcr-public-key.pem`. A secret
-   sealed with `systemd-creds encrypt --with-key=tpm2 --tpm2-pcrs=7` is then bound to the Secure Boot state (PCR 7)
+   sealed with `systemd-creds encrypt --with-key=tpm2-with-public-key --tpm2-pcrs=7` is then bound to the Secure Boot state (PCR 7)
    & to *any* UKI that key signed (PCR 11). It keeps unlocking across image updates, & not under anything else, such as a
    Fedora-signed kernel someone boots with their own initramfs. Today that seals the registry login
    (`stowah.registry`); the same policy is what disk encryption with `systemd-cryptenroll` would use, which novatron
@@ -128,7 +128,7 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
   `--var-tree DIR` copies a folder into `/var`, such as stowah's records from a previous install.
 - **Secrets.** `--seal NAME=FILE` (install mode only) seals a file with the machine's TPM into
   `/etc/credstore.encrypted`, such as `stowah.registry`. It is sealed without PCRs, as the live system's differ from
-  the install's: reseal it on the machine afterwards with `--tpm2-pcrs=7`.
+  the install's: seal it again on the machine afterwards, with `--with-key=tpm2-with-public-key --tpm2-pcrs=7`.
 - **Shim.** It also runs `shim-update` against the new ESP, so the disk boots with Secure Boot on.
 
 **The first boot:**
@@ -189,5 +189,5 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
    `/etc/novatron/uki-addons` if any, `/etc/stowah/config.toml`, & a schedule for the bootc timer if it should update itself.
    Build, sign & publish it there.
 2. [Install it](install.md) with `--confext NAME.raw`, & `--seal stowah.registry=FILE` for the login to private packages.
-3. On it, seal that login again with `--tpm2-pcrs=7`, & check `stowah status` & `run0 novatron-audit`: a `WARN` for a missing
+3. On it, seal that login again [to the machine's boot](signing.md#sealed-images), & check `stowah status` & `run0 novatron-audit`: a `WARN` for a missing
    TPM or Secure Boot is expected only in a VM.
