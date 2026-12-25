@@ -12,6 +12,8 @@ cd /brew.git
 git branch stable "$BREW_COMMIT"
 git symbolic-ref HEAD refs/heads/stable
 git fsck --no-progress
+# GitHub packs the same commit in more than one way. Always packed alike, it is only published again when it is a new one
+git -c pack.threads=1 repack -q -a -d -F
 rm -rf hooks logs
 EOF
 
