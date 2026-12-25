@@ -22,7 +22,7 @@ signed.
   With `--with-key=tpm2` it would bind to Secure Boot's state alone, & `novatron-provision --seal` binds to the TPM alone:
   seal such a secret again on the machine.
 - `shim-update.service` keeps shim & systemd-boot current, & machines follow their `45`, so each `bootc upgrade` brings a new signed UKI.
-- The command line holds `rw`, the hardening arguments of `/usr/lib/bootc/kargs.d` & the digest, in bootc's present form
+- The command line holds `rw`, the arguments of `/usr/lib/bootc/kargs.d` & the digest, in bootc's present form
   (`composefs.digest=`) & in its older one (`composefs=`), which it tries next. The root partition is found by its type.
 - **UKI add-ons:** each image carries signed add-ons, listed in `fedora/uki-addons.conf`, in `/usr/lib/novatron/uki-addons`:
   `nosmt`, `init-on-free`, `iommu-strict`, `debugfs-off`, `no-nouveau`, `lockdown`, `sig-enforce` & `early-dma-off`. A machine turns them on by

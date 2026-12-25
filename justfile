@@ -333,9 +333,14 @@ test-uki name cert confext="" confext_cert="":
     checks "TARGET=$repo:{{ version }} NAME={{ name }} CONFEXT=$confext HASH='$(< "$work/hash")'
     $first_boot"
 
+    # count the next boot as an update's, with what bootc leaves for one it has staged. Only a good boot: going back was tried
+    # by hand, with an image whose kargs.d has rdinit=/nope
+    run 'mkdir -p /run/composefs && jq "{depl_id: .status.booted.composefs.verity}" <<< "$(bootc status --format=json)" > /run/composefs/staged-deployment &&
+        /usr/libexec/novatron-boot-count && rm /run/composefs/staged-deployment && ls /boot/loader/entries | grep -F +'
     reboot_vm
     read -r -d '' second_boot << 'EOF' || true
     check "it boots again, with no failed units" settled
+    check "a good boot that is counted keeps its image" bash -c '[ "$(/usr/lib/systemd/systemd-bless-boot status)" = good ] && ! ls /boot/loader/entries | grep -F +'
     check "the add-on's argument is on the signed command line" bash -c 'cat /proc/cmdline; grep -qw debugfs=off /proc/cmdline'
     # the stub measures microcode it takes by the add-on's file name, in UTF-16; shim logs its whole path, so not after a \
     # backslash. A VM's kernel loads none

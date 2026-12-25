@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Keep the image this machine has just updated to, if nothing that lets someone in has failed. What the machine doesn't run
+# passes, & no network is needed. A broken sshd never shows as failed, as systemd starts it again every 42 seconds: so each has
+# two minutes to come up. The empty file /etc/novatron/no-boot-check skips this, so that any boot that gets here is good.
+set -euo pipefail
+for unit in dbus-broker systemd-logind systemd-networkd NetworkManager sshd display-manager systemd-confext; do
+    [[ ! -e /etc/novatron/no-boot-check ]] || break
+    for ((i = 0; ; i++)); do
+        state=$(systemctl is-active "$unit" || true)
+        [[ $state == @(failed|activating) ]] || break
+        ((i < 60)) || {
+            # <3> marks it as an error, for journalctl -p err
+            echo "<3>$unit is $state: if it stays so, the image before this one starts again after the last try" >&2; exit 1
+        }
+        sleep 2
+    done
+done
+# Takes the count out of the boot entry's name. From a script, as SELinux doesn't let systemd's own programs rename on the
+# boot partition yet: https://github.com/fedora-selinux/selinux-policy/pull/3592
+/usr/lib/systemd/systemd-bless-boot good
+touch /run/novatron-boot-good
