@@ -2,6 +2,8 @@ packages=$(cockpit-bridge --packages)
 for p in machined:machined nftables:nftables podman:podman storage:storaged system:systemd; do
     grep -qE "^${p%:*} .* /usr/share/cockpit/${p#*:}\$" <<< "$packages"
 done
+# the Extensions page: in cockpit-machined, & from its v0.23 in the package cockpit-image
+compgen -G '/usr/share/cockpit/machined/extensions.html*' || compgen -G '/usr/share/cockpit/extensions/index.html*'
 [[ -L /usr/lib/systemd/system/sockets.target.wants/cockpit.socket ]]
 # its PAM service refuses root
 grep -q 'file=/usr/share/cockpit-sysext/disallowed-users onerr=fail' /usr/lib/pam.d/cockpit
