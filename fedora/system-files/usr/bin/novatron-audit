@@ -9,10 +9,16 @@ json=0
 case ${1:-} in
     '') ;;
     --json) json=1 ;;
-    -h | --help) usage; exit 0 ;;
-    *) usage >&2; exit 2 ;;
+    -h | --help)
+        usage; exit 0
+        ;;
+    *)
+        usage >&2; exit 2
+        ;;
 esac
-(( EUID == 0 )) || { echo "novatron-audit: run it as root: run0 novatron-audit" >&2; exit 2; }
+((EUID == 0)) || {
+    echo "novatron-audit: run it as root: run0 novatron-audit" >&2; exit 2
+}
 
 results=()
 report() {
@@ -26,7 +32,7 @@ fail() { report FAIL "$1" "$2"; }
 # The first few items of a list, & how many more
 some() {
     local n=$# max=6
-    if (( n <= max )); then echo "$*"; else echo "${*:1:max} (+$((n - max)) more)"; fi
+    if ((n <= max)); then echo "$*"; else echo "${*:1:max} (+$((n - max)) more)"; fi
 }
 
 loader_guid=4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
@@ -36,7 +42,9 @@ efivar() {
 }
 
 check_secure_boot() {
-    if [[ ! -d /sys/firmware/efi ]]; then warn secure-boot "not booted through UEFI"; return; fi
+    if [[ ! -d /sys/firmware/efi ]]; then
+        warn secure-boot "not booted through UEFI"; return
+    fi
     local state=
     if command -v mokutil > /dev/null; then
         state=$(mokutil --sb-state 2> /dev/null | head -n 1)
@@ -69,23 +77,30 @@ check_boot_chain() {
         [[ -n $esp && -e $shim ]] || continue
         for f in "$esp"/EFI/BOOT/BOOT*.EFI; do cmp -s "$shim" "$f" && found=$f; done
     done
-    if [[ -n $found ]]; then warn shim "installed as $found, but this boot did not go through it"
+    if [[ -n $found ]]; then
+        warn shim "installed as $found, but this boot did not go through it"
     else warn shim "not on the boot partition"; fi
 }
 
 check_lockdown() {
     local f=/sys/kernel/security/lockdown mode
-    [[ -r $f ]] || { warn lockdown "no $f"; return; }
+    [[ -r $f ]] || {
+        warn lockdown "no $f"; return
+    }
     mode=$(grep -o '\[[a-z]*\]' "$f" | tr -d '[]')
-    if [[ $mode != none ]]; then ok lockdown "$mode"
-    elif [[ $(mokutil --sb-state 2> /dev/null) == "SecureBoot enabled"* ]]; then fail lockdown "none, with Secure Boot on"
+    if [[ $mode != none ]]; then
+        ok lockdown "$mode"
+    elif [[ $(mokutil --sb-state 2> /dev/null) == "SecureBoot enabled"* ]]; then
+        fail lockdown "none, with Secure Boot on"
     else warn lockdown "none (Secure Boot is off)"; fi
 }
 
 check_tpm() {
     local out
-    if out=$(systemd-analyze has-tpm2 2> /dev/null); then ok tpm2 "present"
-    elif [[ -e /dev/tpmrm0 ]]; then warn tpm2 "$(head -n 1 <<< "$out"): $(grep '^-' <<< "$out" | tr '\n' ' ')"
+    if out=$(systemd-analyze has-tpm2 2> /dev/null); then
+        ok tpm2 "present"
+    elif [[ -e /dev/tpmrm0 ]]; then
+        warn tpm2 "$(head -n 1 <<< "$out"): $(grep '^-' <<< "$out" | tr '\n' ' ')"
     else warn tpm2 "no TPM 2.0: credentials cannot be sealed to this machine"; fi
 }
 
@@ -112,16 +127,24 @@ check_kargs() {
     for a in "${cmdline[@]}"; do have[$a]=1; done
     for f in /usr/lib/bootc/kargs.d/*.toml; do
         [[ -e $f ]] || continue
-        arches=$(toml_array "$f" match-architectures); rc=$?
-        if (( rc == 1 )); then unread+=("$f"); continue; fi
-        (( rc == 2 )) || grep -qx "$(uname -m)" <<< "$arches" || continue
-        a=$(toml_array "$f" kargs); rc=$?
-        if (( rc == 1 )) || { (( rc == 2 )) && grep -qE '^[[:space:]]*kargs' "$f"; }; then unread+=("$f"); continue; fi
+        arches=$(toml_array "$f" match-architectures)
+        rc=$?
+        if ((rc == 1)); then
+            unread+=("$f"); continue
+        fi
+        ((rc == 2)) || grep -qx "$(uname -m)" <<< "$arches" || continue
+        a=$(toml_array "$f" kargs)
+        rc=$?
+        if ((rc == 1)) || { ((rc == 2)) && grep -qE '^[[:space:]]*kargs' "$f"; }; then
+            unread+=("$f"); continue
+        fi
         [[ -n $a ]] && mapfile -t -O "${#args[@]}" args <<< "$a"
     done
     for a in "${args[@]}"; do [[ -n ${have[$a]:-} ]] || missing+=("$a"); done
-    if (( ${#missing[@]} )); then fail kargs "missing from the command line: ${missing[*]}"
-    elif (( ${#unread[@]} )); then warn kargs "cannot read ${unread[*]}; the ${#args[@]} read are on the command line"
+    if ((${#missing[@]})); then
+        fail kargs "missing from the command line: ${missing[*]}"
+    elif ((${#unread[@]})); then
+        warn kargs "cannot read ${unread[*]}; the ${#args[@]} read are on the command line"
     else ok kargs "${#args[@]} from kargs.d all on the command line"; fi
 }
 
@@ -144,7 +167,9 @@ check_sysctl() {
     local conf=/usr/lib/sysctl.d/60-novatron-hardening.conf f line key value want have
     local good=0 overridden=() bad=()
     local -A shipped=() opt=() winner=() won=()
-    [[ -r $conf ]] || { warn sysctl "no $conf"; return; }
+    [[ -r $conf ]] || {
+        warn sysctl "no $conf"; return
+    }
     # key=value from a sysctl.d line, '-' kept
     parse() {
         [[ $1 =~ ^[[:space:]]*(#|;|$) || $1 != *=* ]] && return 1
@@ -169,12 +194,16 @@ check_sysctl() {
             continue
         fi
         have=$(xargs <<< "$have")
-        if [[ $have == "$want" ]]; then good=$((good + 1))
-        elif [[ ${winner[$key]:-$conf} != "$conf" && $have == "${won[$key]}" ]]; then overridden+=("$key=$have(${winner[$key]})")
+        if [[ $have == "$want" ]]; then
+            good=$((good + 1))
+        elif [[ ${winner[$key]:-$conf} != "$conf" && $have == "${won[$key]}" ]]; then
+            overridden+=("$key=$have(${winner[$key]})")
         else bad+=("$key=$have,want:$want${winner[$key]:+ from ${winner[$key]}}"); fi
     done
-    if (( ${#bad[@]} )); then fail sysctl "$(some "${bad[@]}")"
-    elif (( ${#overridden[@]} )); then ok sysctl "$good as shipped, overridden by: $(some "${overridden[@]}")"
+    if ((${#bad[@]})); then
+        fail sysctl "$(some "${bad[@]}")"
+    elif ((${#overridden[@]})); then
+        ok sysctl "$good as shipped, overridden by: $(some "${overridden[@]}")"
     else ok sysctl "$good as shipped"; fi
 }
 
@@ -191,19 +220,26 @@ check_firewall() {
     else
         why="novatron-firewall.service is not active, so the machine's own rules are not in force"
     fi
-    if systemctl is-active -q firewalld 2> /dev/null; then ok firewall "firewalld filters inbound ($why)"
+    if systemctl is-active -q firewalld 2> /dev/null; then
+        ok firewall "firewalld filters inbound ($why)"
     else fail firewall "$why, & firewalld is not running: see systemctl status novatron-firewall"; fi
 }
 
 check_sshd() {
-    command -v sshd > /dev/null || { ok sshd "not installed"; return; }
+    command -v sshd > /dev/null || {
+        ok sshd "not installed"; return
+    }
     local t pa prl kbd
-    if ! t=$(sshd -T 2>&1); then warn sshd "sshd -T failed: $(tail -n 1 <<< "$t")"; return; fi
+    if ! t=$(sshd -T 2>&1); then
+        warn sshd "sshd -T failed: $(tail -n 1 <<< "$t")"; return
+    fi
     pa=$(awk 'tolower($1) == "passwordauthentication" {print tolower($2)}' <<< "$t")
     prl=$(awk 'tolower($1) == "permitrootlogin" {print tolower($2)}' <<< "$t")
     kbd=$(awk 'tolower($1) == "kbdinteractiveauthentication" {print tolower($2)}' <<< "$t")
-    if [[ $pa != no ]]; then fail sshd "passwordauthentication $pa"
-    elif [[ $prl != prohibit-password && $prl != no && $prl != without-password ]]; then fail sshd "permitrootlogin $prl"
+    if [[ $pa != no ]]; then
+        fail sshd "passwordauthentication $pa"
+    elif [[ $prl != prohibit-password && $prl != no && $prl != without-password ]]; then
+        fail sshd "permitrootlogin $prl"
     else ok sshd "passwordauthentication no, kbdinteractiveauthentication ${kbd:-?}, permitrootlogin $prl$(systemctl is-active -q sshd || echo ', not running')"; fi
 }
 
@@ -216,8 +252,15 @@ check_selinux() {
         avcs=$(ausearch -m AVC -ts boot 2>&1)
         case $? in
             0) ;;
-            1) [[ $avcs == *"<no matches>"* ]] || { warn avc "not checkable: ausearch failed"; return; }; avcs= ;;
-            *) warn avc "not checkable: ausearch failed"; return ;;
+            1)
+                [[ $avcs == *"<no matches>"* ]] || {
+                    warn avc "not checkable: ausearch failed"; return
+                }
+                avcs=
+                ;;
+            *)
+                warn avc "not checkable: ausearch failed"; return
+                ;;
         esac
     elif ! avcs=$(journalctl -b -o cat _TRANSPORT=audit + _TRANSPORT=kernel 2> /dev/null); then
         warn avc "not checkable: journalctl failed"
@@ -225,14 +268,17 @@ check_selinux() {
     fi
     avcs=$(grep 'avc: *denied' <<< "$avcs")
     n=$(grep -c . <<< "$avcs")
-    if (( n == 0 )); then ok avc "no denials this boot"
+    if ((n == 0)); then
+        ok avc "no denials this boot"
     else warn avc "$n denial(s) this boot, first: $(head -n 1 <<< "$avcs" | grep -oE '\{[^}]*\}|comm="[^"]*"|tclass=[a-z_]*' | tr '\n' ' ')"; fi
 }
 
 check_signature_policy() {
     local p=/etc/containers/policy.json ref repo scope rule=
     [[ -r $p ]] || p=/usr/share/containers/policy.json
-    [[ -r $p ]] || { warn signatures "no policy.json"; return; }
+    [[ -r $p ]] || {
+        warn signatures "no policy.json"; return
+    }
     case $(jq -r '.default[0].type' "$p") in
         reject) ok signatures "default reject ($p)" ;;
         insecureAcceptAnything) warn signatures "default insecureAcceptAnything: any image is accepted ($p)" ;;
@@ -251,13 +297,16 @@ check_signature_policy() {
         fi
         [[ $scope == */* ]] && scope=${scope%/*} || scope=
     done
-    if [[ $rule == *sigstoreSigned* ]]; then ok image-signature "$repo must be sigstoreSigned (scope $scope)"
+    if [[ $rule == *sigstoreSigned* ]]; then
+        ok image-signature "$repo must be sigstoreSigned (scope $scope)"
     else warn image-signature "nothing requires a signature on $repo${rule:+ (scope $scope: $rule)}"; fi
 }
 
 check_bootc() {
     local s booted staged rollback
-    command -v bootc > /dev/null || { warn bootc "not installed"; return; }
+    command -v bootc > /dev/null || {
+        warn bootc "not installed"; return
+    }
     if ! s=$(bootc status --format=json 2> /dev/null) || [[ $(jq -r '.status.booted // empty' <<< "$s") == "" ]]; then
         fail bootc "bootc status knows no booted image"
         return
@@ -266,18 +315,24 @@ check_bootc() {
     staged=$(jq -r '.status.staged.image // empty | "\(.image.image) \(.imageDigest[0:19])"' <<< "$s")
     rollback=$(jq -r '.status.rollback.image // empty | .imageDigest[0:19]' <<< "$s")
     ok bootc "booted $booted; staged ${staged:-none}; rollback ${rollback:-none}"
-    if systemctl is-enabled -q bootc-fetch-apply-updates.timer 2> /dev/null; then ok updates "bootc-fetch-apply-updates.timer enabled"
+    if systemctl is-enabled -q bootc-fetch-apply-updates.timer 2> /dev/null; then
+        ok updates "bootc-fetch-apply-updates.timer enabled"
     else warn updates "bootc-fetch-apply-updates.timer is not enabled: no automatic updates"; fi
 }
 
 # The image a merged extension NAME of KIND came from
 extension_image() {
     local kind=$1 name=$2 dirs d
-    if [[ $kind == sysext ]]; then dirs=(/etc/extensions /run/extensions /var/lib/extensions /usr/local/lib/extensions /usr/lib/extensions)
+    if [[ $kind == sysext ]]; then
+        dirs=(/etc/extensions /run/extensions /var/lib/extensions /usr/local/lib/extensions /usr/lib/extensions)
     else dirs=(/etc/confexts /run/confexts /var/lib/confexts /usr/local/lib/confexts /usr/lib/confexts); fi
     for d in "${dirs[@]}"; do
-        [[ -e $d/$name.raw ]] && { echo "$d/$name.raw"; return; }
-        [[ -d $d/$name ]] && { echo "$d/$name"; return; }
+        [[ -e $d/$name.raw ]] && {
+            echo "$d/$name.raw"; return
+        }
+        [[ -d $d/$name ]] && {
+            echo "$d/$name"; return
+        }
     done
 }
 
@@ -295,7 +350,8 @@ check_extensions() {
                 unsigned+=("${img:-$name}")
             fi
         done
-        if (( ${#unsigned[@]} )); then warn "$kind" "${#merged[@]} merged, with no verity signature: $(some "${unsigned[@]}")"
+        if ((${#unsigned[@]})); then
+            warn "$kind" "${#merged[@]} merged, with no verity signature: $(some "${unsigned[@]}")"
         else ok "$kind" "${#merged[@]} merged${merged[*]:+ (${merged[*]})}, each with a verity signature"; fi
     done
 }
@@ -307,7 +363,9 @@ check_etc_drift() {
     src=$(findmnt -n -o SOURCE /)
     if [[ $src != composefs:* ]]; then
         if command -v ostree > /dev/null && [[ -e /run/ostree-booted ]]; then
-            if ! out=$(ostree admin config-diff 2> /dev/null); then warn etc-drift "not checkable: ostree admin config-diff failed"; return; fi
+            if ! out=$(ostree admin config-diff 2> /dev/null); then
+                warn etc-drift "not checkable: ostree admin config-diff failed"; return
+            fi
             mapfile -t changes < <(awk '{ k = $1; sub(/^[^ ]+ +/, ""); print (k == "A" ? "+" : k == "D" ? "-" : "~") "/etc/" $0 }' <<< "$out")
         else
             warn etc-drift "not checkable: / is not composefs, nor ostree"
@@ -315,10 +373,14 @@ check_etc_drift() {
         fi
     else
         state=/sysroot/state/deploy/${src#composefs:}/etc
-        [[ -d $state ]] || { warn etc-drift "not checkable: no $state"; return; }
+        [[ -d $state ]] || {
+            warn etc-drift "not checkable: no $state"; return
+        }
         [[ -d $mutable ]] || mutable=
         # an existing folder, so nothing is left behind: the mount lives only in the private namespace
-        mnt=$(realpath -e /mnt 2> /dev/null) || { warn etc-drift "not checkable: no /mnt to bind / on"; return; }
+        mnt=$(realpath -e /mnt 2> /dev/null) || {
+            warn etc-drift "not checkable: no /mnt to bind / on"; return
+        }
         # shellcheck disable=SC2016
         out=$(unshare -m --propagation private bash -c '
             mount --bind / "$1" 2> /dev/null || exit 3
@@ -329,8 +391,12 @@ check_etc_drift() {
         rc=$?
         case $rc in
             0) ;;
-            4) warn etc-drift "not checkable: diff could not compare /etc"; return ;;
-            *) warn etc-drift "not checkable: no private mount namespace or bind of / ($rc)"; return ;;
+            4)
+                warn etc-drift "not checkable: diff could not compare /etc"; return
+                ;;
+            *)
+                warn etc-drift "not checkable: no private mount namespace or bind of / ($rc)"; return
+                ;;
         esac
         # +added, -removed, ~changed; the mutable layer holds only what was written, so nothing is removed there
         mapfile -t changes < <(awk -v img="$mnt/etc" -v state="$state" -v mutable="$mutable" '
@@ -354,18 +420,20 @@ check_etc_drift() {
             !(path in seen) { seen[path] = 1; print kind path }
         ' <<< "$out" | grep -vE '^.(/etc/machine-id|/etc/\.updated|/etc/\.pwd\.lock|/etc/\.systemd-confext|/etc/ssh/ssh_host_.*|/etc/(passwd|shadow|group|gshadow|subuid|subgid)-)$')
     fi
-    if (( ${#changes[@]} )); then warn etc-drift "${#changes[@]} change(s) from the image's /etc: $(some "${changes[@]}")"
+    if ((${#changes[@]})); then
+        warn etc-drift "${#changes[@]} change(s) from the image's /etc: $(some "${changes[@]}")"
     else ok etc-drift "/etc is the image's"; fi
 }
 
 check_units() {
     local failed
     mapfile -t failed < <(systemctl --failed --no-legend --plain 2> /dev/null | awk '{print $1}')
-    if (( ${#failed[@]} )); then warn failed-units "$(some "${failed[@]}")"; else ok failed-units "none"; fi
+    if ((${#failed[@]})); then warn failed-units "$(some "${failed[@]}")"; else ok failed-units "none"; fi
 }
 
 check_time() {
-    if [[ $(timedatectl show -p NTPSynchronized --value 2> /dev/null) == yes ]]; then ok time "synchronised"
+    if [[ $(timedatectl show -p NTPSynchronized --value 2> /dev/null) == yes ]]; then
+        ok time "synchronised"
     else warn time "not synchronised"; fi
 }
 
@@ -375,26 +443,35 @@ check_disk() {
         mountpoint -q "$m" || [[ $m == /var ]] || continue
         used=$(df --output=pcent "$m" 2> /dev/null | tail -n 1 | tr -dc 0-9)
         [[ -n $used ]] || continue
-        if (( 100 - used < 10 )); then warn "disk $m" "$((100 - used))% free"; else ok "disk $m" "$((100 - used))% free"; fi
+        if ((100 - used < 10)); then warn "disk $m" "$((100 - used))% free"; else ok "disk $m" "$((100 - used))% free"; fi
     done
 }
 
 check_smart() {
-    command -v smartctl > /dev/null || { ok smart "smartctl not installed"; return; }
+    command -v smartctl > /dev/null || {
+        ok smart "smartctl not installed"; return
+    }
     local d out good=() bad=() none=() asleep=() stalled=()
     for d in $(lsblk -dno NAME,TYPE | awk '$2 == "disk" && $1 !~ /^(zram|loop)/ {print $1}'); do
         # a sleeping disk is left asleep; a USB bridge that hangs is given up on
         out=$(timeout 10 smartctl -n standby,0 -H "/dev/$d" 2>&1)
-        if (( $? == 124 )); then stalled+=("$d")
-        elif grep -qE 'result: PASSED|Health Status: OK' <<< "$out"; then good+=("$d")
-        elif grep -qE 'result: FAILED|FAILING' <<< "$out"; then bad+=("$d")
-        elif grep -qiE 'in (STANDBY|SLEEP) mode' <<< "$out"; then asleep+=("$d")
+        if (($? == 124)); then
+            stalled+=("$d")
+        elif grep -qE 'result: PASSED|Health Status: OK' <<< "$out"; then
+            good+=("$d")
+        elif grep -qE 'result: FAILED|FAILING' <<< "$out"; then
+            bad+=("$d")
+        elif grep -qiE 'in (STANDBY|SLEEP) mode' <<< "$out"; then
+            asleep+=("$d")
         else none+=("$d"); fi
     done
     local rest="${asleep[*]:+; asleep: ${asleep[*]}}${stalled[*]:+; no answer: ${stalled[*]}}${none[*]:+; no SMART: ${none[*]}}"
-    if (( ${#bad[@]} )); then fail smart "failing: ${bad[*]}$rest"
-    elif (( ${#stalled[@]} )); then warn smart "healthy: ${good[*]:-none}$rest"
-    elif (( ${#good[@]} )); then ok smart "healthy: ${good[*]}$rest"
+    if ((${#bad[@]})); then
+        fail smart "failing: ${bad[*]}$rest"
+    elif ((${#stalled[@]})); then
+        warn smart "healthy: ${good[*]:-none}$rest"
+    elif ((${#good[@]})); then
+        ok smart "healthy: ${good[*]}$rest"
     else ok smart "no disk reports SMART${rest:+ (${rest#; })}"; fi
 }
 
@@ -408,7 +485,8 @@ check_users() {
         esac
         [[ $user == root ]] && root=$hash
     done < <(getent shadow)
-    if (( ${#empty[@]} )); then fail passwords "no password at all: ${empty[*]}"
+    if ((${#empty[@]})); then
+        fail passwords "no password at all: ${empty[*]}"
     else ok passwords "set for: ${with[*]:-nobody}; wheel: $(getent group wheel | cut -d: -f4 | grep . || echo nobody)"; fi
     case ${root-} in
         '!'* | '*'*) ok root "password locked" ;;
@@ -436,7 +514,7 @@ check_disk
 check_smart
 check_users
 
-if (( json )); then
+if ((json)); then
     printf '%s\n' "${results[@]}" | jq -Rn '[inputs | split("\t") | {status: .[0], check: .[1], detail: .[2]}]'
 else
     for r in "${results[@]}"; do
@@ -448,5 +526,5 @@ nok=0 nwarn=0 nfail=0
 for r in "${results[@]}"; do
     case ${r%%$'\t'*} in ok) nok=$((nok + 1)) ;; WARN) nwarn=$((nwarn + 1)) ;; FAIL) nfail=$((nfail + 1)) ;; esac
 done
-(( json )) || echo "$nok ok, $nwarn WARN, $nfail FAIL"
-(( nfail == 0 ))
+((json)) || echo "$nok ok, $nwarn WARN, $nfail FAIL"
+((nfail == 0))

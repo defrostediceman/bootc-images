@@ -3,7 +3,9 @@
 # run0 for anyone else, in this folder if linuxbrew may read it & else in /. This is ahead of the prefix on PATH.
 set -euo pipefail
 brew=/home/linuxbrew/.linuxbrew/bin/brew
-[[ -x $brew ]] || { echo "brew: Homebrew is not set up yet: see homebrew-setup.service" >&2; exit 1; }
+[[ -x $brew ]] || {
+    echo "brew: Homebrew is not set up yet: see homebrew-setup.service" >&2; exit 1
+}
 
 # Lookups run as the caller, from linuxbrew's copy of Homebrew's index, which only linuxbrew may refresh (its lock is in
 # the prefix); stowah & brew-bundle keep it current. info fetches each formula's own file, so it goes as linuxbrew.
@@ -11,7 +13,8 @@ case ${1-} in
     "" | -v | --version | --prefix | --cellar | --repository | --env | shellenv | help | commands | list | ls | \
         desc | search | deps | uses | leaves | outdated | home | config)
         export HOMEBREW_CACHE=/home/linuxbrew/.cache/Homebrew HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_API_AUTO_UPDATE_SECS=604800
-        exec "$brew" "$@" ;;
+        exec "$brew" "$@"
+        ;;
 esac
 
 if [[ $(id -un) == linuxbrew ]]; then
