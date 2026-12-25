@@ -2,7 +2,7 @@
 # extendah's for each setting
 base = "ghcr.io/defrostediceman/novatron/fedora/server:45"
 registry = "ghcr.io/defrostediceman/novatron/fedora/sysext"
-tag = "next" # machines read 45, so nothing that is published as next reaches one. docs/sysexts.md says so too, under "The tag"
+tag = "45" # Fedora's release, as in the images' tags. Machines read it, so what is published reaches them by itself
 
 # ---- Our own projects: a version here is a release there. Renovate raises it. To hold one, delete the comment behind it ----
 

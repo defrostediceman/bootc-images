@@ -26,10 +26,11 @@ image = "ghcr.io/defrostediceman/novatron/fedora/sysext/network:45-x86-64"
 key = "/usr/share/pki/sigstore/novatron.pub"
 ```
 
-**The tag.** `tag` at the top of extendah.toml says where they are published. Machines read `45`, as `45-x86-64` or `45-arm64`.
-Under any other tag, such as `next`, they are built and published in the same way, but no machine takes them unless its
-configuration names that tag. That is how to try a big change on one machine first. For now it is `next`: crampon and spawnah
-have no `45` yet, and the other sysexts on machines stay as they are.
+**The tag.** `tag` at the top of extendah.toml says where they are published. It is `45`, for Fedora 45, as in the images' tags:
+most sysexts hold programs made for that release, and systemd does not merge those on another. Machines read it as `45-x86-64` or
+`45-arm64`, so they take what is merged here at their next update. Under any other tag, such as `next`, sysexts are built and
+published in the same way, but no machine takes them unless its configuration names that tag. That is how to try a big change on
+one machine first.
 
 ## Add one
 
@@ -52,7 +53,7 @@ with this in `/etc/stowah/config.toml`:
 
 ```toml
 [sysext.scan]
-image = "ghcr.io/defrostediceman/novatron/fedora/sysext/scan:next-x86-64" # next is the tag at the top of extendah.toml
+image = "ghcr.io/defrostediceman/novatron/fedora/sysext/scan:45-x86-64"
 key = "/usr/share/pki/sigstore/novatron.pub"
 ```
 
