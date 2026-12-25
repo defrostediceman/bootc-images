@@ -8,7 +8,7 @@
 #   podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t -v /dev:/dev \
 #       -v /var/lib/containers:/var/lib/containers -v "$PWD:/work" -w /work IMAGE novatron-provision disk x.raw ...
 # or, on the machine itself (from a live USB), install /dev/DISK, which can also seal secrets with its TPM.
-# The options can come from a machine file instead: --machine FILE, a TOML file (see the README).
+# The options can come from a machine file instead: --machine FILE, a TOML file (see docs/install.md).
 set -euo pipefail
 
 usage() {
@@ -16,7 +16,7 @@ usage() {
 novatron-provision disk OUT.raw [OPTION]... [-- BOOTC-INSTALL-OPTION...]
 novatron-provision install DEVICE [OPTION]... [-- BOOTC-INSTALL-OPTION...]   (on the machine; --wipe goes after --)
 
-  --machine FILE              the options below from a TOML file (see the README). It goes first: those after it
+  --machine FILE              the options below from a TOML file (see docs/install.md). It goes first: those after it
                               override its values, & add to its lists
   --size SIZE                 the disk's size, if OUT.raw is not there (default 16G)
   --hostname NAME

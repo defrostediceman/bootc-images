@@ -1,8 +1,8 @@
 # How a novatron machine works
 
 An end-to-end walk through a novatron machine, for someone setting one up: what is on the disk, how it boots, what it
-trusts, how it is installed & how it stays current. The [README](../README.md) has the detail of each piece; this
-puts them in order. Anything that is only in an open pull request is marked as such.
+trusts, how it is installed & how it stays current. The other pages, [listed in the README](../README.md), have the detail of
+each piece; this puts them in order.
 
 ## 1. The layers
 
@@ -38,7 +38,7 @@ flowchart TB
   composefs root, & the UKI's command line carries the image's composefs digest, so every file in `/usr` is what was
   signed.
 - **Sysexts** add to `/usr` without a new image: the NVIDIA driver (one per kernel), the workstation's applications,
-  Cockpit, Homebrew, tools & firmware for real hardware, & others, [listed in the README](../README.md#sysexts). They are
+  Cockpit, Homebrew, tools & firmware for real hardware, & others, [listed here](sysexts.md). They are
   dm-verity disk images, signed, kept in `/var/lib/extensions`.
 - **One confext per machine** is that machine's `/etc`: its hostname, users, firewall openings, add-ons, network files,
   `stowah/config.toml`. It lives in a private repository, is signed the same way & kept in `/var/lib/confexts`. `/etc` stays
@@ -63,9 +63,8 @@ in `/etc`: a machine with its confext removed is back to the image's defaults.
    initramfs & a fixed command line: `rw`, the composefs digest & the hardening arguments of
    `/usr/lib/bootc/kargs.d`. The root partition is found by its GPT type, not by a `root=` UUID.
 4. **UKI add-ons** in `loader/addons` on the ESP add arguments, or CPU microcode. systemd-stub takes an add-on only if the MOK signed it,
-   so the command line is always one novatron signed. The image carries `nosmt`, `init-on-free`, `iommu-strict`,
-   `debugfs-off`, `no-nouveau`, `lockdown`, `sig-enforce` & `early-dma-off` (`fedora/uki-addons.conf`), & the server's on
-   amd64 `microcode`; a machine names the ones it wants in `/etc/novatron/uki-addons`, & `novatron-uki-addons.service` copies them to the ESP for the next boot.
+   so the command line is always one novatron signed. [signing.md](signing.md#sealed-images) lists them. A machine names the
+   ones it wants in `/etc/novatron/uki-addons`, & `novatron-uki-addons.service` copies them to the ESP for the next boot.
 5. **The initramfs merges the extensions.** bootc sets up the real `/usr`, `/etc` & `/var`, then `systemd-sysext` &
    `systemd-confext` merge the signed images in `/var/lib/extensions` & `/var/lib/confexts`, before the root's systemd
    starts. So a confext's users, units & hostname count from the first moment, & the NVIDIA sysext's `modprobe.d` is in
@@ -82,7 +81,7 @@ in `/etc`: a machine with its confext removed is back to the image's defaults.
 
 ## 3. Trust
 
-Four separate checks, each with its own key:
+Four separate checks:
 
 | What | Checked by | Trusts |
 |---|---|---|
@@ -91,7 +90,7 @@ Four separate checks, each with its own key:
 | sysexts & confexts | `systemd-sysext`/`systemd-confext`, at merge | certificates in `/usr/lib/verity.d`, & the kernel's keyrings |
 | container images & OCI artifacts | Podman, skopeo, bootc, stowah | sigstore keys |
 
-- **MOK.** Enrol [its certificate](../README.md#on-a-machine) once per machine.
+- **MOK.** Enrol [its certificate](install.md) once per machine.
   Unsealed local builds use Fedora's signed systemd-boot instead & `run0 shim-enrol`.
 - **Extensions.** The image policy (`/usr/lib/systemd/{sysext,confext}.conf.d/60-signed.conf`) merges only disk images
   whose dm-verity root hash is signed: `root=signed+absent:usr=signed+absent` for sysexts, `root=signed+absent` for
@@ -117,7 +116,7 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
 
 - **Two modes.** `novatron-provision disk OUT.raw` builds a raw disk image to `dd` onto a disk or boot in a VM.
   `novatron-provision install /dev/DISK ... -- --wipe` installs straight onto the machine's own disk, from a live USB.
-  Both run in a privileged Podman container of the image itself (see the README for the full `podman run`).
+  Both run in a privileged Podman container of the image itself: [Install a machine](install.md) has the command.
 - **A machine file.** `--machine machine.toml` describes the machine in one TOML file kept beside its confext:
   `hostname`, `size`, `confext`, `var_tree`, `[user]` (`name`, `uid`, `groups`, `password_hash_file`,
   `ssh_key_files`...), `[[file]]` entries, `[seal]` & `[bootc] args`. Command-line options override it.
@@ -137,7 +136,7 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
 - the initramfs merges the confext & sysexts; `systemd-sysusers` makes the users with their password credentials;
   tmpfiles makes homes, keys & files;
 - `novatron-firewall.service` loads the nftables ruleset before the network comes up: the image's defaults, then the
-  machine's rules, so a mistake in those leaves the defaults in force;
+  machine's rules, so a mistake in those leaves the defaults in force, & a failed unit;
 - `novatron-growroot.service` grows the root partition & its file system (ext4 or XFS) to the end of the disk, if it is
   the last partition, so a small image can go on a big disk;
 - `shim-update`, `novatron-uki-addons` & `registry-login` run; `stowah.service` syncs what `/etc/stowah/config.toml` lists;
@@ -150,27 +149,26 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
 - **The OS.** Machines follow the `45` tag. `bootc-fetch-apply-updates.timer` is made to work on composefs (the stock
   unit is always skipped there) but is **not enabled**: as shipped it would update & reboot an hour after boot & every
   eight hours. A machine enables it from its confext with its own schedule, or runs
-  `run0 --via-shell bootc upgrade` by hand. Each update brings a new signed UKI.
-- **Rollback.** `bootc rollback` boots the previous image. `shim-update` keeps the newer shim & systemd-boot after a
+  `run0 bootc upgrade` by hand. Each update brings a new signed UKI.
+- **Rollback.** `bootc rollback` boots the previous image. Every image also has its day as a tag, such as `45-20261225`, [to go
+  back further](../README.md#go-back-to-an-older-image). `shim-update` keeps the newer shim & systemd-boot after a
   rollback. Secrets sealed to the PCR 11 policy still open, as both UKIs were signed with the same key.
 - **Extensions & apps.** `stowah.timer` runs `stowah sync` daily, & `stowah.service` at boot. `stowah status` shows each
   item, `stowah rollback confext.NAME` goes back a version. Before rebooting into a new kernel,
   `stowah fetch --kernel K` puts that kernel's NVIDIA sysext in place. A confext item's `check` can reload what it
-  changed, such as `systemctl reload-or-restart novatron-firewall` or `systemctl reload novatron-uki-addons`, so most
-  confext changes need no reboot.
+  changed, such as `systemctl reload-or-restart novatron-firewall` or `systemctl reload novatron-uki-addons`, so most confext
+  changes need no reboot.
 - **The images themselves.** `.github/workflows/build.yaml` builds both images on amd64 & arm64, boots the amd64 ones
   in QEMU with Secure Boot (`just test`, `just test-uki`, `just test-workstation`), seals them (`just seal-uki`) & on
   `main` publishes the nvidia sysext of their kernel first, if it isn't there yet, then the sealed images (`just publish`: signed with sigstore at a
-  staging tag, then moved to `45`). It runs weekly & on every push to `main`, but for one that only changes the other
+  staging tag, then moved to `45` & named by its day). It runs weekly & on every push to `main`, but for one that only changes the other
   sysexts. Each build takes the Fedora 45 base of that day.
 - **The other sysexts.** `.github/workflows/sysexts.yaml` builds what [extendah.toml](../extendah.toml) lists on the
   published images, tests it, boots Cockpit, Homebrew & the workstation's in QEMU, & on `main` signs & publishes what came
-  out different. It runs when they change & every night. So a new image doesn't wait for them, nor they for it. The README
-  has [how to add one, hold one or go back](../README.md#sysexts), & what to do when the published image is too old for one.
-- **Audit.** `run0 novatron-audit` (or `--json`) reports `ok`, `WARN` or `FAIL` per check & changes nothing: Secure
-  Boot, the UKI & shim, lockdown, TPM, kargs, sysctls, firewall, SSH, SELinux & denials, the container signature policy,
-  bootc's images & timer, extension signatures, failed units, time sync, disk space & SMART, users, plus `/etc` drift
-  against the image (including what was written while a confext was merged).
+  out different. It runs when they change & every night. So a new image doesn't wait for them, nor they for it. [Sysexts](sysexts.md)
+  has how to add one, hold one or go back, & what to do when the published image is too old for one.
+- **Audit.** `run0 novatron-audit` says `ok`, `WARN` or `FAIL` for each thing it checks, & changes nothing.
+  [images.md](images.md#server) has the list.
 
 ## 6. Hardening, & where to override it
 
@@ -185,19 +183,11 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
 | Privilege | `run0` for `wheel`, with a password; no sudo | a polkit rule in the confext |
 | Extensions | only signed ones merge (`60-signed.conf`) | not overridable from a confext by design |
 
-## 7. Adding a machine: checklist
+## 7. Adding a machine
 
-1. Pick the image: `server:45` for headless, `workstation:45` for a desktop.
-2. Enrol the MOK on the hardware once (`run0 mokutil --import mok.der`, approve at reboot), then turn Secure Boot on.
-3. Write its confext tree in the private repository: hostname-specific files, `/etc/novatron/firewall.d/*.nft` for each
-   port it serves, `/etc/novatron/uki-addons` if any, `/etc/stowah/config.toml` (its own confext item first with a `check`,
-   then sysexts such as `homebrew` before any `brew` items, Flatpaks, containers), sysctl or modprobe exceptions, &
-   a bootc timer schedule if it should update itself.
-4. Build, sign & publish the confext with [extendah](https://github.com/defrostediceman/extendah), for the certificate in
-   `/usr/lib/verity.d`.
-5. Write `machine.toml`: hostname, user, password hash file (`openssl passwd -6`, no trailing newline), SSH public keys,
-   the confext `.raw`.
-6. Provision: `novatron-provision disk` & `dd`, or `novatron-provision install /dev/DISK --machine ... -- --wipe` from a
-   live USB, with `[seal]` for the registry login if it pulls private packages.
-7. First boot: log in over SSH, reseal secrets with `--tpm2-pcrs=7`, check `stowah status`.
-8. Run `run0 novatron-audit` & fix every `FAIL`; a `WARN` for a missing TPM or Secure Boot is expected only in a VM.
+1. Write its confext in the private repository: network files, `/etc/novatron/firewall.d/*.nft` for each port it serves,
+   `/etc/novatron/uki-addons` if any, `/etc/stowah/config.toml`, & a schedule for the bootc timer if it should update itself.
+   Build, sign & publish it there.
+2. [Install it](install.md) with `--confext NAME.raw`, & `--seal stowah.registry=FILE` for the login to private packages.
+3. On it, seal that login again with `--tpm2-pcrs=7`, & check `stowah status` & `run0 novatron-audit`: a `WARN` for a missing
+   TPM or Secure Boot is expected only in a VM.
