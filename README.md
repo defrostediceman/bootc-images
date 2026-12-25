@@ -1,5 +1,9 @@
 # novatron
 
+[![Build](https://github.com/defrostediceman/novatron/actions/workflows/build.yaml/badge.svg?branch=main)](https://github.com/defrostediceman/novatron/actions/workflows/build.yaml)
+[![Sysexts](https://github.com/defrostediceman/novatron/actions/workflows/sysexts.yaml/badge.svg?branch=main)](https://github.com/defrostediceman/novatron/actions/workflows/sysexts.yaml)
+[![License](https://img.shields.io/github/license/defrostediceman/novatron)](LICENSE)
+
 The operating system for a set of machines, built from Fedora. GitHub builds, tests, signs and publishes it:
 
 - **server**, with no desktop: `ghcr.io/defrostediceman/novatron/fedora/server:45`
@@ -88,12 +92,16 @@ gh workflow run sysexts.yaml                           # start it again
 
 ## Working on novatron
 
-You need `git`, `podman` and [`just`](https://just.systems). `just` lists every command. Those that boot a virtual machine also need
-sudo, KVM, QEMU and OVMF (on Fedora the packages `qemu-system-x86` and `edk2-ovmf`).
+You need `git`, `podman` and [`just`](https://just.systems). Building an image asks for your password, as it uses root's podman.
+Booting one in a virtual machine also needs KVM, QEMU and OVMF (on Fedora the packages `qemu-system-x86` and `edk2-ovmf`).
+Everything else runs in containers. `just` lists every command.
 
 | Command | What it does |
 |---|---|
-| `just lint` | finds mistakes in the scripts and the tests: seconds |
+| `just hooks` | once, after cloning: runs `just lint` before every commit (`git commit --no-verify` skips it) |
+| `just lint` | finds mistakes in the scripts, the tests, the workflows and the links between pages: seconds |
+| `just fmt` | puts the scripts and the justfile in the one format |
+| `just check` | `lint`, then the next three rows: most of what a pull request must pass. Only CI also boots the nvidia sysext, and the sealed images with a confext. Allow an hour |
 | `just build`, `just build-workstation` | build the images here, the server first |
 | `just test`, `just test-workstation` | boot them in a virtual machine and check them |
 | `just seal-uki NAME`, `just test-uki NAME output/uki/mok.der` | seal one for Secure Boot, with a test key, and boot that. NAME is `fedora`, the server, or `workstation` |
@@ -104,8 +112,11 @@ sudo, KVM, QEMU and OVMF (on Fedora the packages `qemu-system-x86` and `edk2-ovm
 - **How a change gets out.** A pull request must pass `lint` and `ci`, which says that all it needed has passed. Look at the
   [sysexts' checks](docs/sysexts.md#how-a-change-reaches-the-machines) yourself. Once it is merged, `main` builds and tests it all
   again, signs it, and moves the tag `45` to it. The machines take it at their next update.
-- **Versions are pinned,** but for Fedora: each build takes that day's Fedora 45. [Renovate](renovate.json) opens a pull request when
-  there is a newer one.
+- **Versions are pinned:** the lint tools, GitHub's actions, extendah, and the projects in [extendah.toml](extendah.toml).
+  [Renovate](renovate.json) opens a pull request when there is a newer one, and merges a new version in extendah.toml by itself once
+  every check is green. Fedora is not pinned: each build takes that day's Fedora 45. Three you raise by hand, as a commit or
+  checksums go with each: stowah in [fedora/Containerfile](fedora/Containerfile), Homebrew in
+  [its Containerfile](extensions/homebrew/Containerfile) and [NVIDIA's driver](docs/sysexts.md#change-it).
 
 ### The keys
 

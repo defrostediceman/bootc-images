@@ -14,9 +14,81 @@ sysexts := registry + "/novatron/fedora/sysext"
 # user's podman can still run its containers after it
 podman := if `id -u` == "0" { "podman" } else { "sudo env -u XDG_RUNTIME_DIR podman" }
 
+# Run a command in the image of lint/Containerfile, with this folder mounted & no network
+tools := 'podman run --rm --network=none --security-opt label=disable -v "$PWD:/src" -w /src localhost/novatron-lint'
+sysext_tests := "extensions/*/test nvidia/extensions/*/test"
+
 [private]
 default:
     @just --list --unsorted
+
+# Most of what a pull request must pass: builds both images & boots them in VMs. Allow an hour. Only CI adds the nvidia sysext & a confext
+[group('for you')]
+check: lint build build-workstation workstation-check test test-workstation (_sealed "fedora") (_sealed "workstation")
+
+_sealed name: (seal-uki name) (test-uki name "output/uki/mok.der")
+
+# Find mistakes in every script, the tests, the workflows & the links between pages: takes seconds
+[group('for you')]
+lint: _tools _lint-keys _lint-vm-tests
+    @{{ tools }} bash -c 'shellcheck -x -s bash $(shfmt -f .) {{ sysext_tests }}'
+    @{{ tools }} bash -c 'shfmt -d . {{ sysext_tests }} && just --fmt --check' || { echo "To fix the format: just fmt" >&2; exit 1; }
+    @{{ tools }} actionlint .github/workflows/*
+    @{{ tools }} lychee -q --offline --include-fragments README.md docs
+    @echo "lint: ok"
+
+# Put every script & this file in the one format
+[group('for you')]
+fmt: _tools
+    @{{ tools }} bash -c 'shfmt -w . {{ sysext_tests }} && just --fmt'
+
+# Run `just lint` before every commit, from now on
+[group('for you')]
+hooks:
+    git config core.hooksPath .githooks
+
+# From what is here, in a second, as a registry is asked about each image otherwise, & may refuse. Else with what is missing
+_tools:
+    @podman build -q --pull=never -t localhost/novatron-lint lint > /dev/null 2>&1 || podman build -q -t localhost/novatron-lint lint > /dev/null
+
+# The copies of a public key are the same, & every sysext has a test
+_lint-keys:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for copy in keys/registry.pub fedora/system-files/usr/share/pki/sigstore/novatron.pub; do
+        cmp cosign.pub "$copy" || { echo "$copy must be a copy of cosign.pub" >&2; exit 1; }
+    done
+    for n in $(grep -oP '^\[sysext\.\K[^]]+' extendah.toml); do
+        [[ -s extensions/$n/test ]] || { echo "there is no extensions/$n/test" >&2; exit 1; }
+    done
+
+# The scripts of the recipes that boot a VM, & the checks they hold, each as the script it becomes on the machine
+_lint-vm-tests: _tools
+    #!/usr/bin/env bash
+    set -euo pipefail
+    trap 'rm -f .test.sh .test-workstation.sh .boot.sh .checks-*.sh' EXIT
+    {{ just_executable() }} --show test | sed '1,/^test:$/d; s/^    //' > .test.sh
+    {{ just_executable() }} --show test-workstation | sed '1,/^test-workstation /d; s/^    //' > .test-workstation.sh
+    {{ just_executable() }} --show boot | sed '1,/^boot /d; s/^    //' > .boot.sh
+    bash -c "$(sed '/^image=/,$d' .test.sh)"'
+        for v in on_first_boot with_secure_boot with_confext with_signed_extensions at_boot recovered; do
+            printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
+        done'
+    bash -c "$(sed '/^exts=/,$d' .test-workstation.sh)"'
+        for v in booted with_exts; do
+            printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-workstation-$v.sh"
+        done'
+    bash -c "$(sed '/^name=/,$d' .boot.sh)"'
+        for v in cockpit_runtime cockpit_at_boot homebrew_runtime homebrew_at_boot; do
+            printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
+        done'
+    # of test-uki the checks alone, as shellcheck can't read the rest
+    bash -c "$({{ just_executable() }} --show test-uki | sed -n 's/^    //; /^read -r -d/,/^EOF$/p')"'
+        for v in first_boot second_boot; do
+            printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-uki-$v.sh"
+        done'
+    {{ tools }} shellcheck -x .test.sh .test-workstation.sh .boot.sh
+    {{ tools }} bash -c 'shellcheck -e SC2016,SC2024,SC2154,SC2329 .checks-*.sh'
 
 # Build the server image, for this computer's architecture. ARGS go to podman
 [group('for you')]
@@ -923,7 +995,7 @@ boot name:
     trap cleanup EXIT
 
     # a copy of it, signed with a key made for this
-    mkdir "$work/output" && cp -r "output/$name-x86-64" "$work/output/"
+    mkdir "$work/output" && cp -R "output/$name-x86-64" "$work/output/"
     (cd "$work" && "${just[@]}" ext keygen > /dev/null && "${just[@]}" ext sign "$name")
     raw=$(echo "$work"/output/*/*.raw) cert=$work/keys/extension.crt
 
@@ -975,41 +1047,6 @@ boot name:
     run 'mkdir -p /etc/novatron/firewall.d && echo "add rule inet novatron machine tcp dport 9090 accept" > /etc/novatron/firewall.d/cockpit.nft && systemctl reload novatron-firewall'
     reach || { echo "FAIL a machine's rule in /etc/novatron/firewall.d does not let Cockpit in" >&2; exit 1; }
     echo "ok   a machine's rule in /etc/novatron/firewall.d lets Cockpit in from outside"
-
-# Find mistakes in the scripts & the tests: takes seconds
-[group('for you')]
-lint:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    trap 'rm -f .test.sh .test-workstation.sh .boot.sh .checks-*.sh' EXIT
-    cmp cosign.pub fedora/system-files/usr/share/pki/sigstore/novatron.pub || { echo "the image's novatron.pub is not cosign.pub" >&2; exit 1; }
-    for n in $(grep -oP '^\[sysext\.\K[^]]+' extendah.toml); do
-        [[ -s extensions/$n/test ]] || { echo "there is no extensions/$n/test" >&2; exit 1; }
-    done
-    {{ just_executable() }} --show test | sed '1,/^test:$/d; s/^    //' > .test.sh
-    {{ just_executable() }} --show test-workstation | sed '1,/^test-workstation /d; s/^    //' > .test-workstation.sh
-    {{ just_executable() }} --show boot | sed '1,/^boot /d; s/^    //' > .boot.sh
-    # The checks run on the machine, so lint each as the script it becomes there.
-    bash -c "$(sed '/^image=/,$d' .test.sh)"'
-        for v in on_first_boot with_secure_boot with_confext with_signed_extensions at_boot recovered; do
-            printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
-        done'
-    bash -c "$(sed '/^exts=/,$d' .test-workstation.sh)"'
-        for v in booted with_exts; do
-            printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-workstation-$v.sh"
-        done'
-    bash -c "$(sed '/^name=/,$d' .boot.sh)"'
-        for v in cockpit_runtime cockpit_at_boot homebrew_runtime homebrew_at_boot; do
-            printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
-        done'
-    shellcheck="podman run --rm --security-opt label=disable -v $PWD:/src:ro -w /src
-        docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
-    $shellcheck -x .test.sh .test-workstation.sh .boot.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
-        fedora/system-files/usr/bin/novatron-provision fedora/system-files/usr/bin/novatron-audit \
-        fedora/system-files/usr/libexec/novatron-growroot fedora/system-files/usr/libexec/novatron-uki-addons \
-        fedora/system-files/usr/libexec/registry-login nvidia/extensions/nvidia/usr/libexec/nvidia-cdi-generate extensions/homebrew/usr/libexec/homebrew-setup extensions/homebrew/usr/lib/profile.d/homebrew.sh \
-        fedora/system-files/etc/profile.d/usr-lib-profile.sh
-    $shellcheck -e SC2016,SC2154,SC2329 .checks-*.sh
 
 # Push the sealed image NAME, not signed yet, as COMMIT's for ARCH: `publish` takes it from there
 [group('only CI')]

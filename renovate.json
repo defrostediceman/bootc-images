@@ -9,9 +9,23 @@
       "matchStrings": ["version = \"(?<currentValue>[^\"]+)\" # (?<depName>[\\w.-]+/[\\w.-]+)"],
       "datasourceTemplate": "github-releases",
       "extractVersionTemplate": "^v(?<version>.+)$"
+    },
+    {
+      "description": "the commit of extendah in the workflows, which `just ext` takes too, follows its main branch",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.yaml$/"],
+      "matchStrings": ["defrostediceman/extendah@(?<currentDigest>[0-9a-f]{40})"],
+      "depNameTemplate": "defrostediceman/extendah",
+      "packageNameTemplate": "https://github.com/defrostediceman/extendah",
+      "currentValueTemplate": "main",
+      "datasourceTemplate": "git-refs"
     }
   ],
   "packageRules": [
+    {
+      "matchFileNames": ["lint/Containerfile"],
+      "groupName": "lint tools"
+    },
     {
       "description": "Fedora 45 stays 45: never the next release",
       "matchPackageNames": ["quay.io/fedora/fedora-bootc", "quay.io/fedora/fedora"],

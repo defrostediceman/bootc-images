@@ -1,4 +1,4 @@
-# shellcheck shell=bash disable=SC2154
+# shellcheck shell=bash disable=SC2016,SC2154
 # What the tests that boot a VM share. Each sets $work, a folder with the SSH key & the console's log, $port, which reaches
 # the machine's SSH, & $vm, the process of its QEMU
 

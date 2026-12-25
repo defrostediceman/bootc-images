@@ -1,3 +1,4 @@
+# shellcheck shell=bash disable=SC2034
 # What every set of checks starts with, on the machine itself
 
 # check WHAT COMMAND...: say ok or FAIL, & what COMMAND printed if it failed

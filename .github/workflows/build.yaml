@@ -23,13 +23,16 @@ jobs:
       - uses: defrostediceman/actions/checkout@main
         with:
           fetch-depth: "2"
+      - uses: defrostediceman/actions/setup-podman@main
+        with:
+          version: "6"
       - run: just lint
-      # A pull request for documents or sysexts alone doesn't need the images built. Main always builds them, as it publishes them
+      # A pull request for documents, lint or sysexts alone doesn't need the images built. Main always builds them, as it publishes them
       - id: scope
         if: github.event_name == 'pull_request'
         run: |
           if git diff --quiet HEAD^ HEAD -- . ':!README.md' ':!LICENSE' ':!docs' ':!renovate.json' \
-              ':!extendah.toml' ':!extensions' ':!.github/workflows/sysexts.yaml'; then echo "skip=true" | tee -a "$GITHUB_OUTPUT"; fi
+              ':!lint' ':!.githooks' ':!.editorconfig' ':!extendah.toml' ':!extensions' ':!.github/workflows/sysexts.yaml'; then echo "skip=true" | tee -a "$GITHUB_OUTPUT"; fi
   build:
     needs: lint
     if: "!needs.lint.outputs.skip"
