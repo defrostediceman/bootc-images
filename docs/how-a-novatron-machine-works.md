@@ -161,7 +161,7 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
   in QEMU with Secure Boot (`just test`, `just test-uki`, `just test-workstation`), seals them (`just seal-uki`) & on
   `main` publishes the nvidia sysext of their kernel first, then the sealed images (`just publish`: signed with sigstore at a
   staging tag, then moved to `45`). It runs weekly & on every push to `main`, but for one that only changes the other
-  sysexts. Renovate follows the Fedora base's digest (never its next release) & merges each new one once the boot tests pass.
+  sysexts. Each build takes the Fedora 45 base of that day.
 - **The other sysexts.** `.github/workflows/sysexts.yaml` builds what [extendah.toml](../extendah.toml) lists on the
   published images, tests it, boots Cockpit, Homebrew & the workstation's in QEMU, & on `main` signs & publishes what came
   out different. It runs when they change & every night. So a new image doesn't wait for them, nor they for it. The README
