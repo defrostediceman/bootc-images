@@ -289,6 +289,12 @@ test-uki name cert confext="" confext_cert="":
     check "importd may log, mark images immutable & read /proc/net" bash -c 'semodule -l | grep -qx importd'
     check "the provisioned /var tree, labelled" bash -c 'ls -Z /var/lib/provision-test/state | tee /dev/stderr | grep -q ":var_lib_t:" && grep -qx kept /var/lib/provision-test/state'
     check "root's podman gets the registry login, in /run" bash -c 'cmp /etc/credstore/stowah.registry /run/containers/0/auth.json && stat -c %a /run/containers/0/auth.json | grep -qx 600'
+    first_session() {
+        loginctl terminate-user provtest
+        systemctl stop user-runtime-dir@1101 && run0 --lightweight=yes -u provtest bash -c 'cat "$XDG_RUNTIME_DIR/containers/auth.json"' |
+            cmp - /run/containers/0/auth.json
+    }
+    check "& a new session of wheel has it from the first command on" first_session
     check "the provisioned file" bash -c '[ "$(cat /etc/provision-test)" = provisioned ] && stat -c %a /etc/provision-test | grep -qx 640'
     check "the UKI add-on it turns on is on the ESP, for the next boot" bash -c 'cmp /usr/lib/novatron/uki-addons/debugfs-off.addon.efi "$(bootctl --print-esp-path)/loader/addons/novatron-debugfs-off.addon.efi"'
     check "novatron-audit finds nothing failing, & Secure Boot, the UKI, the TPM, the arguments & the update's signature ok" bash -c 'novatron-audit --json > /tmp/audit.json; rc=$?; jq -r ".[] | \"\(.status) \(.check) \(.detail)\"" /tmp/audit.json >&2; [ "$rc" = 0 ] || exit 1; for c in secure-boot boot-loader tpm2 kargs image-signature; do jq -e --arg c "$c" "any(.[]; .check == \$c and .status == \"ok\")" /tmp/audit.json > /dev/null || { echo "$c is not ok" >&2; exit 1; }; done'
@@ -410,7 +416,18 @@ test:
     check "SSH takes no passwords" bash -c 'sshd -T | grep -iqx "passwordauthentication no"'
     check "SSH takes keys only, root's too" bash -c 'sshd -T | grep -iqx "authenticationmethods publickey" && sshd -T | grep -iqx "permitrootlogin prohibit-password"'
     check "the firewall drops inbound but SSH" bash -c 'systemctl is-active novatron-firewall && nft list chain inet novatron input | grep -q "policy drop" && nft list chain inet novatron input | grep -q "tcp dport 22 accept"'
-    check "a confext file opens a port" bash -c 'mkdir -p /etc/novatron/firewall.d && echo "add rule inet novatron machine tcp dport 8123 accept" > /etc/novatron/firewall.d/t.nft && systemctl reload novatron-firewall && nft list chain inet novatron machine | grep -q "dport 8123"; rc=$?; rm -r /etc/novatron && systemctl reload novatron-firewall; exit $rc'
+    check "a machine's rule comes before the defaults, so it can shut SSH" bash -c 'nft list chain inet novatron input | grep -E "jump machine|dport 22" | tee /dev/stderr | head -n 1 | grep -q jump'
+    rule=/etc/novatron/firewall.d/t.nft
+    mkdir -p "${rule%/*}"
+    echo "add rule inet novatron machine tcp dport 8123 accept" > "$rule"
+    check "a confext file opens a port" bash -c 'systemctl reload novatron-firewall && nft list chain inet novatron machine | grep "dport 8123"'
+    echo "add rule inet novatron machine tcp dprt 8123 accept" > "$rule"
+    check "a mistake in it fails a reload, & the rules there were stay in force" bash -c '! systemctl reload novatron-firewall && nft list chain inet novatron machine | grep "dport 8123"'
+    # a restart begins with no rules, as a boot does
+    check "a mistake in it at boot leaves the default firewall in force, not none" bash -c '! systemctl restart novatron-firewall && nft list chain inet novatron input | grep "policy drop"'
+    check "& the failed unit says where the mistake is" bash -c 'systemctl is-failed novatron-firewall && systemctl status novatron-firewall | grep "$0:1:.*Error"' "$rule"
+    rm -r /etc/novatron
+    check "& a reload-or-restart mends it, once corrected" systemctl reload-or-restart novatron-firewall
     check "the kernel is hardened" bash -c '[ "$(sysctl -n kernel.kptr_restrict kernel.dmesg_restrict kernel.sysrq fs.protected_regular | tr "\n" " ")" = "2 1 0 2 " ]'
     check "rare protocols & filesystems do not load" bash -c 'modprobe -c | grep -qx "install sctp /bin/false" && modprobe -c | grep -qx "install hfsplus /bin/false" && ! modprobe hfsplus 2> /dev/null'
     check "no core dumps are kept" bash -c 'systemd-analyze cat-config systemd/coredump.conf | grep -qx "Storage=none"'
@@ -1155,7 +1172,7 @@ lint:
     $shellcheck .test.sh .test-workstation.sh .boot.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
         fedora/system-files/usr/bin/novatron-provision fedora/system-files/usr/bin/novatron-audit \
         fedora/system-files/usr/libexec/novatron-growroot fedora/system-files/usr/libexec/novatron-uki-addons \
-        nvidia/extensions/nvidia/usr/libexec/nvidia-cdi-generate extensions/homebrew/usr/libexec/homebrew-setup extensions/homebrew/usr/lib/profile.d/homebrew.sh \
+        fedora/system-files/usr/libexec/registry-login nvidia/extensions/nvidia/usr/libexec/nvidia-cdi-generate extensions/homebrew/usr/libexec/homebrew-setup extensions/homebrew/usr/lib/profile.d/homebrew.sh \
         fedora/system-files/etc/profile.d/usr-lib-profile.sh
     $shellcheck -e SC2016,SC2154,SC2329 .checks-*.sh
 

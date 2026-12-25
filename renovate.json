@@ -13,19 +13,10 @@
   ],
   "packageRules": [
     {
-      "description": "Fedora 45 stays 45: follow its digest, never the next release",
+      "description": "Fedora 45 stays 45: never the next release",
       "matchPackageNames": ["quay.io/fedora/fedora-bootc", "quay.io/fedora/fedora"],
       "matchUpdateTypes": ["major", "minor"],
       "enabled": false
-    },
-    {
-      "description": "quay keeps an old digest only days: take each new one as it comes, & merge it once the boot tests pass",
-      "matchPackageNames": ["quay.io/fedora/fedora-bootc"],
-      "matchUpdateTypes": ["digest"],
-      "schedule": ["at any time"],
-      "automerge": true,
-      "automergeType": "pr",
-      "prPriority": 10
     },
     {
       "description": "our own projects: take each release as it comes. Renovate merges it, & only once every check is green: GitHub's auto-merge would wait for the required ones alone, & the sysexts' aren't",

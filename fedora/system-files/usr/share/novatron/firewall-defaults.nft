@@ -1,0 +1,23 @@
+# What may come in: replies & loopback, what the machine's own rules say, then anything from a container's or VM's link to
+# its host (DNS, DHCP), ICMP & IGMP, DHCP & SSH. The rest is dropped.
+# Forwarded & outbound traffic are left alone, for containers, VMs & routers.
+table inet novatron
+delete table inet novatron
+table inet novatron {
+    chain input {
+        type filter hook input priority filter; policy drop;
+        ct state established,related accept
+        ct state invalid drop
+        iif lo accept
+        jump machine
+        iifname { "podman*", "virbr*", "ve-*", "vz-*", "vt-*" } accept
+        meta l4proto { icmp, ipv6-icmp, igmp } accept
+        udp sport 67 udp dport 68 accept
+        udp sport 547 udp dport 546 accept
+        tcp dport 22 accept
+    }
+    chain machine {
+    }
+}
+# What an image adds, such as the workstation's mDNS
+include "/usr/share/novatron/firewall.d/*.nft"

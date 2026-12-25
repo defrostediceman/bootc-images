@@ -1,20 +1,33 @@
 #!/bin/bash
-# Podman's registry login for root's services (boot) or the login session of root or a member of wheel (UID), from the machine's sealed credential stowah.registry:
-# copied to where podman looks by default, in /run, so the plain login is only ever in memory. One already there, such
-# as from podman login, is kept.
+# Podman's registry login, for root & members of wheel: the machine's sealed credential stowah.registry, copied to where
+# podman looks by default. That is in /run, so the plain login is only ever in memory.
+#   registry-login boot   opens the credential, for root's services & the sessions that are there already
+#   registry-login UID    copies what boot opened to a session that begins: so a login never waits for the TPM
 set -euo pipefail
-uid=$1
-src=${CREDENTIALS_DIRECTORY:-}/stowah.registry
-[[ -r $src ]] || exit 0
-if [[ $uid == boot ]]; then
-    # podman without XDG_RUNTIME_DIR, as in services
-    uid=0 dest=/run/containers/0
-else
+umask 077
+login=/run/containers/0/auth.json # podman looks here without XDG_RUNTIME_DIR, as in services
+
+copy_to_session() {
+    local uid=$1 dir=/run/user/$1/containers
     # wheel can open the credential through run0 anyway, so this gives it nothing new
-    ((uid == 0)) || id -nG "$uid" | tr ' ' '\n' | grep -qx wheel || exit 0
-    dest=/run/user/$uid/containers
+    ((uid == 0)) || [[ " $(id -nG "$uid") " == *" wheel "* ]] || return 0
+    # one already there, such as from podman login, is kept
+    [[ ! -e $dir/auth.json ]] || return 0
+    # as that user, whose folder may hold a link: root would follow it & give away what it points at
+    local as_user=(setpriv --reuid="$uid" --regid="$(id -g "$uid")" --clear-groups)
+    "${as_user[@]}" mkdir -p "$dir"
+    "${as_user[@]}" tee "$dir/auth.json" < "$login" > /dev/null
+}
+
+if [[ $1 == boot ]]; then
+    credential=${CREDENTIALS_DIRECTORY:-}/stowah.registry
+    [[ -r $credential ]] || { echo "the credential stowah.registry did not open" >&2; exit 1; }
+    install -d -m 0700 "${login%/*}"
+    install -m 0600 "$credential" "$login.new"
+    mv "$login.new" "$login" # in one go, as a session may begin right now
+    for session in /run/user/*/; do
+        [[ ! -d $session ]] || copy_to_session "$(basename "$session")" || echo "no login for $session" >&2
+    done
+elif [[ -e $login ]]; then
+    copy_to_session "$1"
 fi
-[[ ! -e $dest/auth.json ]] || exit 0
-gid=$(id -g "$uid")
-install -d -m 0700 -o "$uid" -g "$gid" "$dest"
-install -m 0600 -o "$uid" -g "$gid" "$src" "$dest/auth.json"

@@ -183,16 +183,16 @@ check_firewall() {
     if systemctl is-active -q novatron-firewall 2> /dev/null; then
         if [[ $(nft list chain inet novatron input 2> /dev/null) == *"policy drop"* ]]; then
             rules=$(nft list chain inet novatron machine 2> /dev/null | grep -cvE '^[[:space:]]*(table|chain|\}|$)')
-            files=$(find /usr/share/novatron/firewall.d /etc/novatron/firewall.d -name '*.nft' 2> /dev/null | tr '\n' ' ')
+            files=$(find /etc/novatron/firewall.d -name '*.nft' 2> /dev/null | tr '\n' ' ')
             ok firewall "inbound policy drop; $rules machine rule(s)${files:+ from $files}"
             return
         fi
         why="novatron-firewall is active but table inet novatron has no policy drop"
     else
-        why="novatron-firewall.service is not active"
+        why="novatron-firewall.service is not active, so the machine's own rules are not in force"
     fi
     if systemctl is-active -q firewalld 2> /dev/null; then ok firewall "firewalld filters inbound ($why)"
-    else fail firewall "$why, & firewalld is not running"; fi
+    else fail firewall "$why, & firewalld is not running: see systemctl status novatron-firewall"; fi
 }
 
 check_sshd() {

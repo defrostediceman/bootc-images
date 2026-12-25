@@ -1,5 +1,5 @@
 [Unit]
-Description=Podman registry login for root, from the sealed credential
+Description=Podman's registry login, from the machine's sealed credential
 ConditionPathExists=|/etc/credstore.encrypted/stowah.registry
 ConditionPathExists=|/etc/credstore/stowah.registry
 

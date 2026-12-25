@@ -31,17 +31,23 @@ The minimal Fedora bootc system, changed in these ways:
   does not depend on a confext. Only [signed extensions](#signed-extensions) merge.
 - It adds Podman, skopeo, jq, OpenSSH, smartmontools, the QEMU guest agent and `systemd-container`.
 - **Registry login:** a machine's login, sealed as the credential `stowah.registry` in `/etc/credstore.encrypted` (or
-  plain in `/etc/credstore`), is what stowah uses, & also Podman's: `registry-login.service` copies it at boot to root's
-  default `/run/containers/0/auth.json`, & `registry-login@.service` to `$XDG_RUNTIME_DIR/containers/auth.json` for root
-  & each member of `wheel` as they log in, which is where Podman looks in a session, `run0`'s too (wheel can open it
-  through `run0` anyway). So the plain login is only ever in memory, & one from `podman login` is kept. Anyone it
-  reaches can read every private package the token can.
+  plain in `/etc/credstore`), is what stowah uses, & also Podman's: `registry-login.service` opens it at boot, into
+  root's default `/run/containers/0/auth.json`. As root or a member of `wheel` logs in, that is copied to
+  `$XDG_RUNTIME_DIR/containers/auth.json`, where Podman looks in a session, `run0`'s too (wheel can open it through
+  `run0` anyway). So the plain login is only ever in memory, & one from `podman login` is kept. Anyone
+  it reaches can read every private package the token can. After sealing another, hand it out again, as a session keeps
+  the copy it has, one from `podman login` too:
+  `run0 sh -c 'rm -f /run/user/*/containers/auth.json; systemctl restart registry-login'`
 - **Hardening**, each overridable from `/etc`, so a machine's confext has the last word:
   - a firewall (`novatron-firewall.service`, nftables) that drops inbound traffic but replies, loopback, ICMP & IGMP,
     DHCP, SSH & what Podman's, libvirt's & nspawn's links send their host. A machine opens more with a file in
     `/etc/novatron/firewall.d/*.nft`, such as `add rule inet novatron machine tcp dport 8123 accept`: published ports of
-    rootless Podman, Home Assistant's, WireGuard's listen port & anything else that listens on the host. Its stowah
-    confext item sets `check = "systemctl reload novatron-firewall"`, so a new confext takes effect without a reboot.
+    rootless Podman, Home Assistant's, WireGuard's listen port & anything else that listens on the host. A rule that
+    ends in `drop` shuts a port instead, SSH's too. The first rule that fits decides, & the files are read in alphabetical
+    order, so a file with a `drop` needs a name before that of one that opens the same port. After a change:
+    `run0 systemctl reload-or-restart novatron-firewall`, which a machine's stowah item for its confext does by itself with
+    `check = "systemctl reload-or-restart novatron-firewall"`. With a mistake in such a file, a reload keeps the rules
+    there were, a boot has only the default ones, & `systemctl status novatron-firewall` says where the mistake is.
     Forwarded & outbound traffic are left alone, for containers, VMs & routers;
   - sysctls (`/usr/lib/sysctl.d/60-novatron-hardening.conf`): kernel pointers & `dmesg` hidden, no unprivileged BPF or
     perf, no SysRq or kexec, stricter `ptrace` & FIFO/file protections, io_uring for root only, more mmap randomness (where the kernel allows it),
@@ -505,8 +511,7 @@ newer than the image holds. Each new Cockpit does this, about every two weeks: i
 and that is in the image. Nothing is broken, as machines keep what they have. But no sysext is published until the image has caught
 up, and new releases of the three projects wait too.
 
-1. Make a new image. If Renovate has a pull request for `fedora-bootc`, merge it: it doesn't start the sysexts' checks, so they can't
-   hold it up. If there is none, run the workflow Build on `main` by hand. It also runs every Friday.
+1. Make a new image: run the workflow Build on `main` by hand. It also runs every Friday.
 2. Once Build has published the image, run Sysexts on `main` by hand, or wait for the night.
 3. If a pull request is waiting, run its failed checks again.
 
