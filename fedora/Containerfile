@@ -113,8 +113,7 @@ EOF
 
 # Only signed extensions merge, by the certificates in /usr/lib/verity.d, in the initramfs too. A sysext (or
 # confext) whose SYSEXT_LEVEL (CONFEXT_LEVEL) is a kernel's version merges only on that kernel. With no certificate
-# no extension merges at all, so a build needs one, unless EXTENSION_CERTS=optional: for pull requests & tests.
-ARG EXTENSION_CERTS=required
+# no extension merges at all, so a build needs one.
 RUN <<'EOF'
 set -euo pipefail
 kver=$(ls /usr/lib/modules)
@@ -134,11 +133,7 @@ for c in /usr/lib/verity.d/*; do
     grep -q " ${c#/}$" <<< "$initrd"
     certs=$((certs + 1))
 done
-case $EXTENSION_CERTS in
-    required) if (( certs == 0 )); then echo 'no certificate in /usr/lib/verity.d: every extension would be refused (EXTENSION_CERTS=optional builds anyway)' >&2; exit 1; fi ;;
-    optional) ;;
-    *) echo "EXTENSION_CERTS is required or optional, not $EXTENSION_CERTS" >&2; exit 1 ;;
-esac
+(( certs )) || { echo 'no certificate in /usr/lib/verity.d: every extension would be refused' >&2; exit 1; }
 EOF
 
 RUN bootc container lint --fatal-warnings

@@ -348,9 +348,7 @@ and the platform keyring (the firmware's `db`). A MOK key, such as the one for N
 extensions too: keep it apart from the extension key, & as safe. An image signed for the arm64 partition types merges
 on x86-64 too.
 
-**A build needs a certificate.** With none, every extension would be refused, so the build fails unless
-`--build-arg EXTENSION_CERTS=optional` is given, as pull requests & tests do (`just build --build-arg
-EXTENSION_CERTS=optional`): what is published always trusts one. The extension signing certificate goes in
+**A build needs a certificate.** With none, every extension would be refused, so the build fails. The extension signing certificate goes in
 `fedora/system-files/usr/lib/verity.d/` as a PEM `.crt` (the public half only: the build refuses a key), where the build
 checks it and puts it in the initramfs. Before the first image with it is published, sign again every extension the
 machines merge, or they are refused. An image built on this one can add its own in `/usr/lib/verity.d`, then must
@@ -740,7 +738,7 @@ docker:
 
 ## Development
 
-`just build` (with `--build-arg EXTENSION_CERTS=optional` while no certificate is in `fedora/system-files/usr/lib/verity.d`), then `just test`, which installs the image to a disk, with a certificate made for the test trusted, boots it in a VM and checks it over SSH, with signed, unsigned & wrongly signed extensions. The test needs
+`just build`, then `just test`, which installs the image to a disk, with a certificate made for the test trusted, boots it in a VM and checks it over SSH, with signed, unsigned & wrongly signed extensions. The test needs
 sudo, KVM, QEMU and OVMF. Pull requests build both architectures and boot the amd64 one.
 
 `just seal-uki NAME` seals the built image NAME, `fedora` or `workstation`, with a UKI signed by `MOK_PRIVATE_KEY`,
