@@ -31,11 +31,13 @@ The minimal Fedora bootc system, changed in these ways:
   does not depend on a confext. Only [signed extensions](#signed-extensions) merge.
 - It adds Podman, skopeo, jq, OpenSSH, smartmontools, the QEMU guest agent and `systemd-container`.
 - **Registry login:** a machine's login, sealed as the credential `stowah.registry` in `/etc/credstore.encrypted` (or
-  plain in `/etc/credstore`), is what stowah uses, & also Podman's: `registry-login.service` copies it at boot to root's
-  default `/run/containers/0/auth.json`, & `registry-login@.service` to `$XDG_RUNTIME_DIR/containers/auth.json` for root
-  & each member of `wheel` as they log in, which is where Podman looks in a session, `run0`'s too (wheel can open it
-  through `run0` anyway). So the plain login is only ever in memory, & one from `podman login` is kept. Anyone it
-  reaches can read every private package the token can.
+  plain in `/etc/credstore`), is what stowah uses, & also Podman's: `registry-login.service` opens it at boot, into
+  root's default `/run/containers/0/auth.json`. As root or a member of `wheel` logs in, that is copied to
+  `$XDG_RUNTIME_DIR/containers/auth.json`, where Podman looks in a session, `run0`'s too (wheel can open it through
+  `run0` anyway). So the plain login is only ever in memory, & one from `podman login` is kept. Anyone
+  it reaches can read every private package the token can. After sealing another, hand it out again, as a session keeps
+  the copy it has, one from `podman login` too:
+  `run0 sh -c 'rm -f /run/user/*/containers/auth.json; systemctl restart registry-login'`
 - **Hardening**, each overridable from `/etc`, so a machine's confext has the last word:
   - a firewall (`novatron-firewall.service`, nftables) that drops inbound traffic but replies, loopback, ICMP & IGMP,
     DHCP, SSH & what Podman's, libvirt's & nspawn's links send their host. A machine opens more with a file in
