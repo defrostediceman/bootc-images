@@ -167,6 +167,8 @@ test-uki name cert confext="" confext_cert="":
     uki=$({{ just_executable() }} --justfile {{ justfile() }} _uki {{ name }})
     read -r built repo <<< "$uki"
     port=${PORT:-2222} work=$(mktemp -d -p "${TMPDIR:-/var/tmp}" boot.XXXXXX)
+    # shellcheck source=tests/vm.sh
+    source tests/vm.sh
     vm= tpm=
     cleanup() {
         [[ -z $vm ]] || kill "$vm" 2> /dev/null || true
@@ -245,35 +247,14 @@ test-uki name cert confext="" confext_cert="":
         -chardev socket,id=tpm,path="$work/tpm/sock" -tpmdev emulator,id=tpm0,chardev=tpm -device tpm-tis,tpmdev=tpm0 \
         -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22" &
     vm=$!
-    run() {
-        ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
-            -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
-            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
-    }
-    for ((i = 0; i < 90; i++)); do
-        run true 2> /dev/null && break
-        kill -0 "$vm" && sleep 2
-    done
-    run true || { tail -n 60 "$work/console"; echo "boot: no SSH after three minutes" >&2; exit 1; }
-    ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null provtest@127.0.0.1 true || { echo "boot: provtest cannot log in with its key" >&2; exit 1; }
+    up
+    as provtest true || { echo "boot: provtest cannot log in with its key" >&2; exit 1; }
     echo "ok   the provisioned user logs in with its SSH key"
-    ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o LogLevel=ERROR -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null provtest@127.0.0.1 'cat "$XDG_RUNTIME_DIR/containers/auth.json"' |
+    as provtest 'cat "$XDG_RUNTIME_DIR/containers/auth.json"' |
         cmp -s - "$work/registry" || { echo "boot: wheel's podman did not get the registry login" >&2; exit 1; }
     echo "ok   wheel's podman gets the registry login, in /run"
-    { echo "TARGET=$repo:{{ version }} NAME={{ name }} CONFEXT=$confext HASH='$(cat "$work/hash")'"; cat; } << 'EOF' | run bash -s
-    fail=0
-    check() {
-        local what=$1
-        shift
-        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
-            echo "FAIL $what"
-            sed 's/^/       /' /tmp/out
-            fail=1
-        fi
-    }
-    check "no failed units" bash -c 'systemctl is-system-running --wait; [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
+    read -r -d '' first_boot << 'EOF' || true
+    check "no failed units" settled
     check "Secure Boot is on" bash -c 'mokutil --sb-state | grep -qx "SecureBoot enabled"'
     check "the root grew to fill a bigger disk" bash -c '[ "$(systemctl show -P Result novatron-growroot)" = success ] && df -BG --output=size /sysroot | tail -1 | tee /dev/stderr | awk "{exit !(\$1+0 >= 18)}" || { journalctl -b -o cat -u novatron-growroot >&2; lsblk -b -o NAME,SIZE,PTTYPE,MOUNTPOINTS >&2; exit 1; }'
     check "the kernel is hardened from its command line" bash -c 'for a in init_on_alloc=1 slab_nomerge randomize_kstack_offset=on vsyscall=none page_alloc.shuffle=1; do grep -qw -- "$a" /proc/cmdline || { echo "missing $a" >&2; exit 1; }; done; journalctl -k -b -o cat | grep -q "heap alloc:on"'
@@ -304,36 +285,21 @@ test-uki name cert confext="" confext_cert="":
         check "the machine's confext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-confext-sysroot.service | grep -q "^Finished" && systemd-confext status | grep -q "${0%.raw}"' "$CONFEXT"
         check "its user exists, with the password from its credential" bash -c 'getent passwd confuser && [ "$(getent shadow confuser | cut -d: -f2)" = "$(cat /etc/credstore/passwd.hashed-password.confuser)" ]'
     fi
-    exit "$fail"
     EOF
+    checks "TARGET=$repo:{{ version }} NAME={{ name }} CONFEXT=$confext HASH='$(< "$work/hash")'
+    $first_boot"
 
-    boot=$(run cat /proc/sys/kernel/random/boot_id)
-    run systemctl reboot || true
-    for ((i = 0; i < 90; i++)); do
-        now=$(run cat /proc/sys/kernel/random/boot_id 2> /dev/null) && [[ $now != "$boot" ]] && break
-        kill -0 "$vm" && sleep 2
-    done
-    [[ ${now:-} && $now != "$boot" ]] || { tail -n 60 "$work/console"; echo "boot: no new boot after three minutes" >&2; exit 1; }
-    run bash -s << 'EOF'
-    fail=0
-    check() {
-        local what=$1
-        shift
-        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
-            echo "FAIL $what"
-            sed 's/^/       /' /tmp/out
-            fail=1
-        fi
-    }
-    check "it boots again, with no failed units" bash -c 'systemctl is-system-running --wait; [ -z "$(systemctl --failed --no-legend --plain | tee /dev/stderr)" ]'
+    reboot_vm
+    read -r -d '' second_boot << 'EOF' || true
+    check "it boots again, with no failed units" settled
     check "the add-on's argument is on the signed command line" bash -c 'cat /proc/cmdline; grep -qw debugfs=off /proc/cmdline'
     # the stub measures microcode it takes by the add-on's file name, in UTF-16; shim logs its whole path, so not after a \
     # backslash. A VM's kernel loads none
     check "the stub took the microcode add-on, where it is turned on" bash -c 'grep -qx microcode /etc/novatron/uki-addons || exit 0; tr -d "\\0" < /sys/kernel/security/tpm0/binary_bios_measurements | LC_ALL=C grep -aq "[^\\]novatron-microcode[.]addon[.]efi"'
     check "the secret sealed last boot still unlocks" bash -c '[ -e /var/tmp/t.cred ] || exit 0; systemd-creds decrypt --name=t /var/tmp/t.cred - | grep -qx s3cret'
     check "the root is not grown twice" bash -c '! journalctl -b -o cat -u novatron-growroot | grep "^growing"'
-    exit "$fail"
     EOF
+    checks "$second_boot"
 
 # Install the built image to a disk, boot it in a VM with & without Secure Boot, & check it over SSH
 test:
@@ -341,26 +307,8 @@ test:
     # shellcheck disable=SC2016,SC2024
     set -euo pipefail
 
-    read -r -d '' lib << 'EOF' || true
-    fail=0
-    check() {
-        local what=$1
-        shift
-        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
-            echo "FAIL $what"
-            sed 's/^/       /' /tmp/out
-            fail=1
-        fi
-    }
-    settled() {
-        systemctl is-system-running --wait
-        local failed
-        failed=$(systemctl --failed --no-legend --plain)
-        echo "$failed"
-        [[ -z $failed ]]
-    }
-    label() { [[ $(stat -c %C "$1") == *":$2:"* ]]; }
-    EOF
+    # shellcheck source=tests/vm.sh
+    source tests/vm.sh
 
     read -r -d '' on_first_boot << 'EOF' || true
     check "no failed units" settled
@@ -681,38 +629,6 @@ test:
         vm=$!
     }
 
-    run() {
-        ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
-            -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
-            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
-    }
-    up() {
-        for ((i = 0; i < 60; i++)); do
-            run true 2> /dev/null && return
-            kill -0 "$vm" && sleep 2
-        done
-        tail -n 60 "$work/console"
-        echo "boot: no SSH after two minutes" >&2
-        exit 1
-    }
-    checks() {
-        printf '%s\n' "$lib" "$1" 'exit "$fail"' | run bash -s || {
-            run journalctl -b -p warning --no-pager | tail -n 40
-            exit 1
-        }
-    }
-    reboot() {
-        local before now
-        before=$(run cat /proc/sys/kernel/random/boot_id)
-        run systemctl reboot || true
-        for ((i = 0; i < 60; i++)); do
-            now=$(run cat /proc/sys/kernel/random/boot_id 2> /dev/null) && [[ $now != "$before" ]] && return
-            sleep 2
-        done
-        tail -n 60 "$work/console"
-        echo "boot: no SSH two minutes after a reboot" >&2
-        exit 1
-    }
     start off
     up
     checks "$on_first_boot"
@@ -726,22 +642,22 @@ test:
     checks "$with_secure_boot"
     checks "$with_confext"
     checks "$with_signed_extensions"
-    reboot
+    reboot_vm
     echo "ok   boots with a sysext signed for another certificate in /var/lib/extensions"
     checks "kind=sysext
     $at_boot"
     run 'rm /var/lib/extensions/bad-other.raw && install -m 0644 /var/tmp/ext/bad-conf.raw /var/lib/confexts/'
-    reboot
+    reboot_vm
     echo "ok   boots with a confext signed for another certificate in /var/lib/confexts"
     checks "kind=confext
     $at_boot"
     run 'rm /var/lib/confexts/bad-conf.raw && head -c 1M /dev/urandom > /var/lib/confexts/broken.raw'
-    reboot
+    reboot_vm
     echo "ok   boots with a confext that is no image at all"
     checks "kind=confext
     $at_boot"
     run 'rm /var/lib/confexts/broken.raw'
-    reboot
+    reboot_vm
     checks "$recovered"
 
 # Check the built workstation against the built image, with no VM: it has the same kernel, modules, os-release &
@@ -776,25 +692,8 @@ test-workstation *exts:
     # shellcheck disable=SC2016
     set -euo pipefail
 
-    read -r -d '' lib << 'EOF' || true
-    fail=0
-    check() {
-        local what=$1
-        shift
-        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
-            echo "FAIL $what"
-            sed 's/^/       /' /tmp/out
-            fail=1
-        fi
-    }
-    settled() {
-        systemctl is-system-running --wait
-        local failed
-        failed=$(systemctl --failed --no-legend --plain)
-        echo "$failed"
-        [[ -z $failed ]]
-    }
-    EOF
+    # shellcheck source=tests/vm.sh
+    source tests/vm.sh
 
     read -r -d '' booted << 'EOF' || true
     check "no failed units" settled
@@ -901,22 +800,7 @@ test-workstation *exts:
         -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22" &
     vm=$!
 
-    run() {
-        ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
-            -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
-            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
-    }
-    for ((i = 0; i < 90; i++)); do
-        run true 2> /dev/null && break
-        kill -0 "$vm" && sleep 2
-    done
-    run true || { tail -n 60 "$work/console"; echo "boot: no SSH after three minutes" >&2; exit 1; }
-    checks() {
-        printf '%s\n' "$lib" "$1" 'exit "$fail"' | run bash -s || {
-            run journalctl -b -p warning --no-pager | tail -n 40
-            exit 1
-        }
-    }
+    up
     checks "KVER=$kver
     $booted"
     (( ${#exts[@]} )) || exit 0
@@ -976,30 +860,8 @@ boot name:
     # shellcheck disable=SC2016
     set -euo pipefail
 
-    read -r -d '' lib << 'EOF' || true
-    fail=0
-    check() {
-        local what=$1
-        shift
-        if "$@" < /dev/null > /tmp/out 2>&1; then echo "ok   $what"; else
-            echo "FAIL $what"
-            sed 's/^/       /' /tmp/out
-            fail=1
-        fi
-    }
-    settled() {
-        systemctl is-system-running --wait
-        local failed
-        failed=$(systemctl --failed --no-legend --plain)
-        echo "$failed"
-        [[ -z $failed ]]
-    }
-    login() {
-        curl -sk -o /dev/null -w '%{http_code}' -u "$1:$2" https://localhost:9090/cockpit/login
-    }
-    # for the checks' own shells
-    export -f login
-    EOF
+    # shellcheck source=tests/vm.sh
+    source tests/vm.sh
 
     read -r -d '' cockpit_runtime << 'EOF' || true
     check "no failed units before" settled
@@ -1008,6 +870,11 @@ boot name:
     EOF
 
     read -r -d '' cockpit_at_boot << 'EOF' || true
+    login() {
+        curl -sk -o /dev/null -w '%{http_code}' -u "$1:$2" https://localhost:9090/cockpit/login
+    }
+    # for the checks' own shells
+    export -f login
     check "no failed units" settled
     check "the sysext merged in the initramfs" bash -c 'journalctl -b -o cat -u systemd-sysext-sysroot.service | grep -q cockpit && test -e /usr/lib/extension-release.d/extension-release.cockpit'
     check "cockpit.socket is active from the start" systemctl is-active cockpit.socket
@@ -1107,35 +974,20 @@ boot name:
             -drive if=virtio,format=raw,file="$work/disk.raw" -device virtio-rng-pci \
             -nic "user,model=virtio,hostfwd=tcp:127.0.0.1:$port-:22,hostfwd=tcp:127.0.0.1:$web-:9090" &
         vm=$!
-        for ((i = 0; i < 90; i++)); do
-            run true 2> /dev/null && return
-            kill -0 "$vm" && sleep 2
-        done
-        tail -n 60 "$work/console"
-        echo "boot: no SSH after three minutes" >&2
-        exit 1
-    }
-    run() {
-        ssh -i "$work/key" -p "$port" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=3 \
-            -o ServerAliveInterval=2 -o ServerAliveCountMax=3 -o LogLevel=ERROR \
-            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null root@127.0.0.1 "$@"
+        up
     }
     commit=$(sed -n 's/^ARG BREW_COMMIT=//p' extensions/homebrew/Containerfile)
-    checks() {
-        printf '%s\n' "$lib" "export COMMIT=$commit" "$1" 'exit "$fail"' | run bash -s || {
-            run journalctl -b -p warning --no-pager | tail -n 40
-            exit 1
-        }
-    }
     # from outside the machine, through its firewall
     reach() { [[ $(curl -sk -m 5 -o /dev/null -w '%{http_code}' "https://127.0.0.1:$web/" || true) == 200 ]]; }
     start
     run "mkdir -p /var/lib/extensions && cat > /var/lib/extensions/$name.raw" < "$raw"
-    checks "$runtime"
+    checks "export COMMIT=$commit
+    $runtime"
     run systemctl poweroff || true
     wait "$vm"
     start
-    checks "$at_boot"
+    checks "export COMMIT=$commit
+    $at_boot"
     [[ $name == cockpit ]] || exit 0
     if reach; then echo "FAIL Cockpit is reachable from outside before a machine's rule lets it in" >&2; exit 1; fi
     echo "ok   from outside, the novatron firewall keeps 9090 shut, though cockpit-nftables' table accepts it"
@@ -1157,19 +1009,19 @@ lint:
     # The checks run on the machine, so lint each as the script it becomes there.
     bash -c "$(sed '/^image=/,$d' .test.sh)"'
         for v in on_first_boot with_secure_boot with_confext with_signed_extensions at_boot recovered; do
-            printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
+            printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
         done'
     bash -c "$(sed '/^exts=/,$d' .test-workstation.sh)"'
         for v in booted with_exts; do
-            printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-workstation-$v.sh"
+            printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-workstation-$v.sh"
         done'
     bash -c "$(sed '/^name=/,$d' .boot.sh)"'
         for v in cockpit_runtime cockpit_at_boot homebrew_runtime homebrew_at_boot; do
-            printf "%s\n" "#!/usr/bin/env bash" "$lib" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
+            printf "%s\n" "#!/usr/bin/env bash" "$(< tests/on-machine.sh)" "${!v}" "exit \"\$fail\"" > ".checks-$v.sh"
         done'
     shellcheck="{{ podman }} run --rm --security-opt label=disable -v $PWD:/src:ro -w /src
         docker.io/koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
-    $shellcheck .test.sh .test-workstation.sh .boot.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
+    $shellcheck -x .test.sh .test-workstation.sh .boot.sh fedora/system-files/usr/libexec/shim-update fedora/system-files/usr/bin/shim-enrol \
         fedora/system-files/usr/bin/novatron-provision fedora/system-files/usr/bin/novatron-audit \
         fedora/system-files/usr/libexec/novatron-growroot fedora/system-files/usr/libexec/novatron-uki-addons \
         fedora/system-files/usr/libexec/registry-login nvidia/extensions/nvidia/usr/libexec/nvidia-cdi-generate extensions/homebrew/usr/libexec/homebrew-setup extensions/homebrew/usr/lib/profile.d/homebrew.sh \
