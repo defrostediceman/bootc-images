@@ -8,7 +8,7 @@ tag = "45" # Fedora's release, as in both `base` lines here. Machines read it, s
 
 # Builds Alpine Linux images: disks for virtual machines, & container images
 [sysext.crampon]
-version = "0.11.0" # defrostediceman/crampon
+version = "0.12.0" # defrostediceman/crampon
 
 # Virtual machines & containers. For machines it needs the QEMU of the cockpit sysext
 [sysext.spawnah]
