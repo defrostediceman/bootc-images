@@ -105,7 +105,7 @@ themselves.
 | To | |
 |---|---|
 | see if it went back | `journalctl -u novatron-fallback -g Finished`. `run0 novatron-audit` warns too |
-| see why | `journalctl -b -1 -p err`. If its times are from before the update, that failed too early to write a log |
+| see why | `journalctl -m -t novatron-boot-check -p err`, & then `journalctl -m -u` with the name it gives. Nothing from that day means the update failed too early to write a log |
 | have it fixed | wait for the next update: bootc does not take the bad one again. `run0 bootc rollback` would start it again, with no limit |
 | stop one that keeps restarting, or stops at a prompt | turn it off and on, hold space as it starts and pick the other image. Once it is up, `run0 bootc rollback`, or the next start is the bad one again. It must say `Next boot: current deployment`: if not, run it once more |
 | keep any update that gets as far as starting its services | put the empty file `/etc/novatron/no-boot-check` in the machine's confext |
