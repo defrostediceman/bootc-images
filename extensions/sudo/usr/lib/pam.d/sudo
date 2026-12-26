@@ -1,0 +1,8 @@
+#%PAM-1.0
+# As Fedora's sudo has it in /etc/pam.d, which a sysext can't hold
+auth       include      system-auth
+account    include      system-auth
+password   include      system-auth
+session    optional     pam_keyinit.so revoke
+session    required     pam_limits.so
+session    include      system-auth

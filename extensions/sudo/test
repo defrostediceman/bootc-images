@@ -1,0 +1,23 @@
+# sudo & visudo are sudo-rs, not the older ones its package brings along
+[[ $(sudo --version) == "sudo-rs "* ]]
+[[ $(visudo --version) == "visudo-rs "* ]]
+[[ ! -u /usr/bin/su-rs ]]
+
+systemd-sysusers --inline 'u allowed - - - /bin/bash' 'u other - - - /bin/bash'
+as() { runuser -u "$1" -- "${@:2}"; }
+# it refuses everyone until the machine brings /etc/sudoers
+said=$(as allowed sudo -n id -u 2>&1 || true)
+[[ $said == *"sudoers file not found"* ]]
+# then an ordinary user becomes root by a rule there, & one without a rule is refused
+echo 'allowed ALL=(ALL:ALL) NOPASSWD: ALL' > /etc/sudoers
+visudo -c -f /etc/sudoers
+[[ $(as allowed sudo -n id -u) == 0 ]]
+[[ $(as allowed sudo -n -i id -u) == 0 ]] # its other PAM service, sudo-i
+said=$(as other sudo -n id -u 2>&1 || true)
+[[ $said == *"I'm sorry other"* ]]
+# a rule without NOPASSWD asks for the user's password
+echo 'other ALL=(ALL:ALL) ALL' >> /etc/sudoers
+echo other:right | chpasswd
+said=$(echo wrong | as other sudo -S id -u 2>&1 || true)
+[[ $said == *"Authentication failed"* ]]
+[[ $(echo right | as other sudo -S id -u) == 0 ]]
