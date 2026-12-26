@@ -303,7 +303,7 @@ check_signature_policy() {
 }
 
 check_bootc() {
-    local s booted staged rollback
+    local s booted staged rollback images
     command -v bootc > /dev/null || {
         warn bootc "not installed"; return
     }
@@ -314,7 +314,12 @@ check_bootc() {
     booted=$(jq -r '.status.booted.image | "\(.image.image) \(.imageDigest[0:19])"' <<< "$s")
     staged=$(jq -r '.status.staged.image // empty | "\(.image.image) \(.imageDigest[0:19])"' <<< "$s")
     rollback=$(jq -r '.status.rollback.image // empty | .imageDigest[0:19]' <<< "$s")
-    ok bootc "booted $booted; staged ${staged:-none}; rollback ${rollback:-none}"
+    images="booted $booted; staged ${staged:-none}; rollback ${rollback:-none}"
+    if jq -e '(.status.rollback.image.timestamp // "") > (.status.booted.image.timestamp // "~")' <<< "$s" > /dev/null; then
+        warn bootc "$images, which is newer. If you did not go back yourself: journalctl -u novatron-fallback"
+    else
+        ok bootc "$images"
+    fi
     if systemctl is-enabled -q bootc-fetch-apply-updates.timer 2> /dev/null; then
         ok updates "bootc-fetch-apply-updates.timer enabled"
     else warn updates "bootc-fetch-apply-updates.timer is not enabled: no automatic updates"; fi

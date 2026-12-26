@@ -55,6 +55,7 @@ The minimal Fedora bootc system, changed in these ways:
   boot, so a disk from `novatron-provision disk` can be copied onto a bigger one. Only the last partition grows.
 - `bootc-fetch-apply-updates.timer` works on composefs, where the stock one is always skipped. It is not enabled: turned on as it is, it updates and reboots an hour after boot and every eight
   hours. Give it your own schedule first.
+- An update that [does not start](#an-update-that-does-not-start) is undone by itself.
 - `fstrim.timer` trims weekly what `/proc/self/mountinfo` lists, so the root partition beneath composefs (through its `/etc` or `/var` mount)
   & the boot partition. Stock `fstrim.service` reads only `/etc/fstab` once there is one, which would miss them.
 - Updates & sysexts from `ghcr.io/defrostediceman/novatron` must carry novatron's sigstore signature
@@ -86,6 +87,31 @@ RUN rm -rf /boot/EFI
 COPY system-files/ /
 RUN bootc container lint
 ```
+
+## An update that does not start
+
+The machine goes back to the image before it by itself, after three tries, which take a few minutes. A kernel panic, a crash of
+systemd, a boot that would stop at the emergency prompt and a UKI that shim refuses all restart it. If it hangs instead, turn it off
+and on. A start that is cut short, such as by a power cut, uses up a try too.
+
+**When an update is kept:** at its first boot where D-Bus, logins, the network service, SSH, the login screen and the machine's
+confext have not failed. If one has, the machine stays up, but goes back after three such boots:
+`systemctl status systemd-bless-boot` says which one failed. Your own broken SSH setting counts too. A black screen where the login
+screen should be is not noticed: [go back by hand](../README.md#go-back-to-an-older-image).
+
+**Until then, don't update** by hand or from Cockpit: bootc keeps two images, and would drop the good one. The timer's updates wait by
+themselves.
+
+| To | |
+|---|---|
+| see if it went back | `journalctl -u novatron-fallback -g Finished`. `run0 novatron-audit` warns too |
+| see why | `journalctl -m -t novatron-boot-check -p err`, & then `journalctl -m -u` with the name it gives. Nothing from that day means the update failed too early to write a log |
+| have it fixed | wait for the next update: bootc does not take the bad one again. `run0 bootc rollback` would start it again, with no limit |
+| stop one that keeps restarting, or stops at a prompt | turn it off and on, hold space as it starts and pick the other image. Once it is up, `run0 bootc rollback`, or the next start is the bad one again. It must say `Next boot: current deployment`: if not, run it once more |
+| keep any update that gets as far as starting its services | put the empty file `/etc/novatron/no-boot-check` in the machine's confext |
+
+The update that brings this to a machine is not counted, nor is an image from before it. A bad shim, systemd-boot or microcode add-on
+is not undone either: both images start through them.
 
 ## Workstation
 

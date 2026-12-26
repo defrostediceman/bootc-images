@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Give the update bootc has just made the default three tries to start. systemd-boot counts them down in the name of its
+# entry, & after the last one starts the image before it. A good boot takes the count away (novatron-boot-check).
+set -euo pipefail
+staged=/run/composefs/staged-deployment
+# nothing if a rollback dropped the update, or it was only downloaded
+[[ -e $staged ]] || exit 0
+! jq -e .finalization_locked "$staged" > /dev/null || exit 0
+id=$(jq -er .depl_id "$staged") || {
+    # <3> marks it as an error, for journalctl -p err
+    echo "<3>$staged doesn't name the update, so it gets no count: has bootc changed that file?" >&2; exit 1
+}
+# an image older than this would never take the count away, however good
+[[ -L /sysroot/state/deploy/$id/etc/systemd/system/multi-user.target.wants/novatron-fallback.service ]] || exit 0
+
+cd "$(bootctl --print-esp-path)/loader/entries"
+entry=$(grep -lF "bootc_composefs-$id.efi" -- *.conf) || {
+    echo "<3>found no boot entry for the update, so it gets no count" >&2; exit 1
+}
+mv -- "$entry" "${entry%.conf}+3.conf"
+sync -f .

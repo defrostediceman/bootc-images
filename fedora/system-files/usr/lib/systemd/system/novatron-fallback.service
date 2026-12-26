@@ -1,0 +1,14 @@
+# systemd-boot passes over an update with no tries left, but bootc still says it is the one that starts next
+[Unit]
+Description=Keep the older image after an update that did not start
+# in a counted boot, it is the update itself, on its last try
+ConditionPathExists=!/sys/firmware/efi/efivars/LoaderBootCountPath-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+ConditionPathExistsGlob=/boot/loader/entries/*+0-*.conf
+RequiresMountsFor=/boot
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/bootc rollback
+
+[Install]
+WantedBy=multi-user.target

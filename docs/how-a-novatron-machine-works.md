@@ -60,7 +60,7 @@ in `/etc`: a machine with its confext removed is back to the image's defaults.
    `shim-update.service` (`/usr/libexec/shim-update`) puts shim in front of it & keeps both current at every boot. After
    a rollback it keeps the newer pair, as the firmware may refuse older ones.
 3. **systemd-boot** starts the one **UKI** in `/boot/EFI/Linux`, signed with the MOK. The UKI holds the kernel, the
-   initramfs & a fixed command line: `rw`, the composefs digest & the hardening arguments of
+   initramfs & a fixed command line: `rw`, the composefs digest & the arguments of
    `/usr/lib/bootc/kargs.d`. The root partition is found by its GPT type, not by a `root=` UUID.
 4. **UKI add-ons** in `loader/addons` on the ESP add arguments, or CPU microcode. systemd-stub takes an add-on only if the MOK signed it,
    so the command line is always one novatron signed. [signing.md](signing.md#sealed-images) lists them. A machine names the
@@ -150,6 +150,11 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
   unit is always skipped there) but is **not enabled**: as shipped it would update & reboot an hour after boot & every
   eight hours. A machine enables it from its confext with its own schedule, or runs
   `run0 bootc upgrade` by hand. Each update brings a new signed UKI.
+- **An update that does not start** gets three tries, then the machine goes back by itself: [what you see & do](images.md#an-update-that-does-not-start).
+  `novatron-boot-count` gives the tries as bootc finishes the update at shutdown. Its drop-in,
+  `bootc-finalize-staged.service.d/10-boot-count.conf`, starts it all: without it no update is counted. `novatron-boot-retry.service` restarts
+  instead of stopping at the emergency prompt. `novatron-boot-check`, run by `systemd-bless-boot.service`, keeps a good
+  update. `novatron-fallback.service` tells bootc, after going back, which image is the default again.
 - **Rollback.** `bootc rollback` boots the previous image. Every image also has its day as a tag, such as `45-20261225`, [to go
   back further](../README.md#go-back-to-an-older-image). `shim-update` keeps the newer shim & systemd-boot after a
   rollback. Secrets sealed to the PCR 11 policy still open, as both UKIs were signed with the same key.
@@ -176,7 +181,7 @@ The image is its own installer: `novatron-provision`, in every image, wraps `boo
 |---|---|---|
 | Firewall | `novatron-firewall.service`, `/usr/share/novatron/firewall-defaults.nft`: inbound policy drop; replies, loopback, ICMP & IGMP, DHCP, SSH & container/VM links allowed; forward & outbound left alone | `/etc/novatron/firewall.d/*.nft`, such as `add rule inet novatron machine tcp dport 8123 accept`, or `drop` to shut one, SSH's too (an image adds to `/usr/share/novatron/firewall.d`, as the workstation does for mDNS) |
 | sysctls | `/usr/lib/sysctl.d/60-novatron-hardening.conf`: pointers & `dmesg` hidden, no unprivileged BPF or perf, no SysRq or kexec, ptrace scope 1, FIFO/file protections, no redirects or source routing | a later file in `/etc/sysctl.d`, such as a router's redirects |
-| Kernel arguments | `/usr/lib/bootc/kargs.d/10-hardening.toml`, sealed in the UKI: `init_on_alloc=1`, `slab_nomerge`, `randomize_kstack_offset=on`, `vsyscall=none`, `page_alloc.shuffle=1` | cannot be removed; more come from signed add-ons named in `/etc/novatron/uki-addons`, & a new argument is a new line in `fedora/uki-addons.conf` |
+| Kernel arguments | `/usr/lib/bootc/kargs.d/10-hardening.toml`, sealed in the UKI: `init_on_alloc=1`, `slab_nomerge`, `randomize_kstack_offset=on`, `vsyscall=none`, `page_alloc.shuffle=1`; & in `20-restart.toml` `panic=30`, `systemd.crash_action=reboot` | cannot be removed; more come from signed add-ons named in `/etc/novatron/uki-addons`, & a new argument is a new line in `fedora/uki-addons.conf` |
 | Modules | `/usr/lib/modprobe.d/60-novatron-blacklist.conf`: rare protocols, FireWire, rare filesystems, test drivers | `/etc/modprobe.d/60-novatron-blacklist.conf` (replaces it) or an earlier-named file with `install MOD /sbin/modprobe --ignore-install MOD` |
 | SSH | `/etc/ssh/sshd_config.d/00-hardening.conf`: keys only, root by key only, 4 tries, no X11 or agent forwarding | a drop-in in the confext named before `00-hardening.conf` (sshd takes the first value it reads) |
 | Core dumps | `/usr/lib/systemd/coredump.conf.d/60-novatron.conf`: none kept | `/etc/systemd/coredump.conf.d/` |

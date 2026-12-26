@@ -1,0 +1,3 @@
+# A kernel panic or a crash of systemd restarts the machine instead of hanging it, so an update that ends in one can fall
+# back to the image before it
+kargs = ["panic=30", "systemd.crash_action=reboot"]

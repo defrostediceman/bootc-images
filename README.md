@@ -59,7 +59,9 @@ rules it had. If it starts with the mistake, it has only the default rules, and 
 
 ## Go back to an older image
 
-To the one before, which is still on the machine. This reboots it:
+A machine that an update keeps from starting [goes back by itself](docs/images.md#an-update-that-does-not-start). Leave it at that:
+the command below would start the bad update again. If an update starts, but something is wrong, go back by hand to the image
+before, which is still on the machine. This reboots it:
 
 ```sh
 run0 bootc rollback --apply

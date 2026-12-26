@@ -95,7 +95,8 @@ done
 semodule -i /usr/share/selinux/packages/run0.cil /usr/share/selinux/packages/importd.cil /usr/share/selinux/packages/tpm2.cil \
     /usr/share/selinux/packages/networkd.cil
 systemctl enable sshd systemd-networkd systemd-resolved systemd-timesyncd stowah.service stowah.timer \
-    confext-unmerge shim-update registry-login novatron-firewall novatron-growroot novatron-uki-addons fstrim.timer
+    confext-unmerge shim-update registry-login novatron-firewall novatron-growroot novatron-uki-addons fstrim.timer \
+    novatron-fallback
 rm -rf /boot/efi /run/dnf /run/selinux-policy /var/log/* /var/cache/* /var/lib/*
 EOF
 

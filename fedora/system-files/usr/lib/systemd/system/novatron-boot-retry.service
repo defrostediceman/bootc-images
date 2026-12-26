@@ -1,0 +1,15 @@
+# In the initramfs too. Only in a boot that is counted: an image that has started properly before stops at the emergency
+# prompt, as ever
+[Unit]
+Description=Restart, as this update has not started properly yet
+DefaultDependencies=no
+ConditionPathExists=/sys/firmware/efi/efivars/LoaderBootCountPath-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f
+ConditionPathExists=!/run/novatron-boot-good
+Before=emergency.service
+SuccessAction=reboot-force
+
+[Service]
+Type=oneshot
+StandardOutput=journal+console
+ExecStart=/usr/bin/echo "This update did not start properly. Restarting in 10 seconds. After its last try, the image before it starts"
+ExecStart=/usr/bin/sleep 10
