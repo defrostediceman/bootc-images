@@ -293,12 +293,12 @@ user = "linuxbrew"
 
 ## cockpit
 
-[Cockpit](https://cockpit-project.org) for the server & the workstation, with two pages of
-[cockpit-machined](https://github.com/defrostediceman/cockpit-machined): `cockpit-machined` (machines, containers, networkd,
-extensions & units) & `cockpit-nftables` (firewall).
+[Cockpit](https://cockpit-project.org) for the server & the workstation, with three packages of
+[cockpit-machined](https://github.com/defrostediceman/cockpit-machined): `cockpit-machined` (machines, containers, networkd
+& units), `cockpit-image` (the system image & its extensions) & `cockpit-nftables` (firewall).
 
-- [extendah.toml](../extendah.toml) has the version of cockpit-machined & the Fedora packages: Cockpit's own, then what the two
-  pages need. QEMU is for vmspawn, `swtpm-tools` gives a guest a virtual TPM (`swtpm` is in the images, as its SELinux
+- [extendah.toml](../extendah.toml) has the version of cockpit-machined & the Fedora packages: Cockpit's own, then what those
+  packages need. QEMU is for vmspawn, `swtpm-tools` gives a guest a virtual TPM (`swtpm` is in the images, as its SELinux
   module needs it) & `virtiofsd` a shared folder. Nothing checks what the release's RPMs ask for, so if a new one needs
   another package, add it there.
 - `cockpit.socket` is enabled from `/usr`, so Cockpit listens on 9090 from the first boot with it, or after

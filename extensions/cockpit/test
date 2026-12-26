@@ -2,8 +2,11 @@ packages=$(cockpit-bridge --packages)
 for p in machined:machined nftables:nftables podman:podman storage:storaged system:systemd; do
     grep -qE "^${p%:*} .* /usr/share/cockpit/${p#*:}\$" <<< "$packages"
 done
-# the Extensions page: in cockpit-machined, & from its v0.23 in the package cockpit-image
-compgen -G '/usr/share/cockpit/machined/extensions.html*' || compgen -G '/usr/share/cockpit/extensions/index.html*'
+# the pages of cockpit-image
+compgen -G '/usr/share/cockpit/extensions/index.html*'
+compgen -G '/usr/share/cockpit/system-image/index.html*'
+# what our pages run, from the image or this sysext
+type diff find ip mkfs.ext4 mkfs.vfat nft openssl python3 systemd-nspawn systemd-vmspawn
 [[ -L /usr/lib/systemd/system/sockets.target.wants/cockpit.socket ]]
 # its PAM service refuses root
 grep -q 'file=/usr/share/cockpit-sysext/disallowed-users onerr=fail' /usr/lib/pam.d/cockpit
@@ -16,3 +19,5 @@ printf 'create_certs_tool = /usr/bin/swtpm_localca\ncreate_certs_tool_config = %
 swtpm_setup --tpm-state "$t" --tpm2 --pcr-banks sha256 --ecc --createek --create-ek-cert --create-platform-cert --lock-nvram --config "$t/setup.conf"
 [[ -s $t/tpm2-00.permall ]]
 [[ -x /usr/libexec/virtiofsd ]] # & shared folders
+# & Secure Boot with Microsoft's keys, which Fedora's firmware for arm64 doesn't have
+[[ $(uname -m) != x86_64 || -s /usr/share/edk2/ovmf/OVMF_VARS_4M.secboot.qcow2 ]]
