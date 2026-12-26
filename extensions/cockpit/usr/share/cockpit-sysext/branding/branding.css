@@ -1,0 +1,55 @@
+/* Cockpit in novatron's colours, in dark mode only: light mode stays as Cockpit has it */
+
+/* every page: https://www.patternfly.org/tokens/all-patternfly-tokens */
+:root.pf-v6-theme-dark {
+    /* the page, panels, what floats above them */
+    --pf-t--global--dark--background--color--100: #08121a;
+    --pf-t--global--dark--background--color--200: #101e29;
+    --pf-t--global--dark--background--color--300: #1b2e3c;
+
+    /* lines, faint to strong */
+    --pf-t--global--dark--border--color--50: #23394a;
+    --pf-t--global--dark--border--color--100: #38566b;
+    --pf-t--global--dark--border--color--200: #7596ab;
+
+    /* buttons, links & what is selected */
+    --pf-t--global--dark--color--brand--100: #5fd4f5;
+    --pf-t--global--dark--color--brand--200: #95e3f9;
+    --pf-t--global--dark--color--brand--300: #c9f2fc;
+    --pf-t--global--dark--color--brand--subtle--100: #0c3a4a;
+    --pf-t--global--dark--color--brand--subtle--200: #125063;
+    --pf-t--global--dark--text--color--link--100: #5fd4f5;
+    --pf-t--global--dark--text--color--link--200: #95e3f9;
+
+    /* the login page has names of its own */
+    --color-body-background: #08121a;
+    --color-background: #101e29;
+    --color-input-background: #1b2e3c;
+    --color-border: #38566b;
+    --color-primary: #5fd4f5;
+    --color-primary-active: #95e3f9;
+    --color-link: #5fd4f5;
+    --color-link-active: #95e3f9;
+}
+
+/* the login page's logo */
+#badge {
+    inline-size: 212px;
+    block-size: 80px;
+    background: #0a6480;
+    mask: url("logo.svg") center / contain no-repeat;
+}
+
+.pf-v6-theme-dark #badge {
+    background: #5fd4f5;
+}
+
+/* dark letters on the bright button */
+.pf-v6-theme-dark .pf-v6-c-button.pf-m-primary {
+    color: #08121a;
+}
+
+/* the logo has the name already */
+#brand {
+    display: none;
+}
