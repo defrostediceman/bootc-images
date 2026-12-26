@@ -23,3 +23,5 @@ swtpm_setup --tpm-state "$t" --tpm2 --pcr-banks sha256 --ecc --createek --create
 [[ $(uname -m) != x86_64 || -s /usr/share/edk2/ovmf/OVMF_VARS_4M.secboot.qcow2 ]]
 # a backup, on an NFS share
 type restic mount.nfs4
+# novatron's colours & logo, which the images' /etc/cockpit/branding points at
+[[ -s /usr/share/cockpit-sysext/branding/branding.css && -s /usr/share/cockpit-sysext/branding/logo.svg ]]

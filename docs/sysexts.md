@@ -308,6 +308,10 @@ user = "linuxbrew"
   Cockpit's own scriptlet would from `/etc`. `/etc/cockpit/disallowed-users` still refuses more. It is
   [a copy](../extensions/cockpit/usr/lib/pam.d/cockpit) of the package's with one line added, so if Fedora changes its own, change
   this one too.
+- Cockpit has novatron's colours in dark mode, & light mode keeps its own. They are in
+  [branding.css](../extensions/cockpit/usr/share/cockpit-sysext/branding/branding.css): change a colour there. Cockpit looks
+  for them in `/etc/cockpit/branding`, which the images link to that folder. Dark or light is the browser's choice, or the
+  user's in Cockpit's menu. The pages for logs, services, the terminal & hardware don't read the file, so they keep Cockpit's grey.
 - Cockpit runs confined: its SELinux module (`cockpit-ws-selinux`) is in the images, as a sysext cannot load
   policy, & each session moves into its user's SELinux context.
   `cockpit-selinux` is left out too: it needs setroubleshoot & auditd, with their configuration in `/etc`, which the
