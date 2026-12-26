@@ -16,6 +16,7 @@ has a folder and an extendah.toml of its own, as it fits one kernel and is built
 | [`firmware`](#network-firmware-bench--hardware) | a machine on real hardware: the server image has no firmware |
 | [`hardware`](#network-firmware-bench--hardware) | a machine on real hardware: its network cards, PCI devices, board and interrupts |
 | [`bench`](#network-firmware-bench--hardware) | a hardware bench: phones and boards over USB, SD cards through a USB-SD-Mux |
+| [`sudo`](#sudo) | a real `sudo`, for a machine whose scripts call it. The others have `run0` |
 
 A machine names the ones it wants in its [stowah](https://github.com/defrostediceman/stowah) configuration, and stowah keeps
 them up to date:
@@ -314,7 +315,7 @@ extensions & units) & `cockpit-nftables` (firewall).
   `inet novatron`: neither flushes the ruleset or touches the other's table. A packet is dropped if either table drops it,
   so a rule on the Firewall page cannot let in what novatron's table drops, only keep out more. Ports are opened in
   `/etc/novatron/firewall.d`.
-- `qemu-bridge-helper` isn't setuid, as no extension may hold such a program.
+- `qemu-bridge-helper` isn't setuid, as [extendah.toml](../extendah.toml) doesn't name it as one that may be.
 - To reach Cockpit from the network, a machine's confext has `/etc/novatron/firewall.d/cockpit.nft`:
 
   ```nft
@@ -334,3 +335,27 @@ Fedora packages alone, listed in [extendah.toml](../extendah.toml).
   confext. A mux plugged in before a runtime merge needs replugging, or `udevadm trigger`.
 - Firmware in a sysext reaches the kernel once it merges, which is in the initramfs on a sealed image, so a driver that
   loads before then finds none.
+
+## sudo
+
+The images have no `sudo`: `run0` does its work, with no setuid program. This is for a machine with many scripts that call
+`sudo`. It is [sudo-rs](https://github.com/trifectatechfoundation/sudo-rs), from Fedora.
+
+- **The machine says who may use it,** in `/etc/sudoers`, which its confext brings. Without that file `sudo` refuses everyone. This lets
+  `wheel` become root without a password:
+
+  ```
+  root ALL=(ALL:ALL) ALL
+  %wheel ALL=(ALL:ALL) NOPASSWD: ALL
+  ```
+
+  `visudo -c -f /etc/sudoers` checks the file. Without `-f` it insists on the mode 0440, which files in a confext don't have.
+  `sudo` takes them as they are.
+- **It does less than the older sudo:** sudo-rs's page [lists what differs](https://github.com/trifectatechfoundation/sudo-rs#differences-from-original-sudo).
+  The man pages here are the older one's. `sudo -E` only warns, and leaves the environment out. Name what a command needs:
+  `sudo --preserve-env=NAME COMMAND`, or `sudo NAME=value COMMAND`.
+- **Its setuid program** is `/usr/bin/sudo-rs`, the only one that a sysext here holds: `setuid` in [extendah.toml](../extendah.toml) names
+  it. `sudo` and `visudo` are links. Fedora's package brings the older sudo along, whose programs aren't setuid, and `su-rs`,
+  which isn't either.
+- **To turn it off,** delete `[sysext.sudo]` from the machine's stowah configuration. Once that has reached the machine, delete
+  `/var/lib/extensions/sudo.raw` there and reboot. Any sooner, and stowah brings it back. `run0` works with or without it.

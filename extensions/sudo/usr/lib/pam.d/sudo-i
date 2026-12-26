@@ -1,0 +1,7 @@
+#%PAM-1.0
+# For `sudo -i`, as Fedora's sudo has it in /etc/pam.d
+auth       include      sudo
+account    include      sudo
+password   include      sudo
+session    optional     pam_keyinit.so force revoke
+session    include      sudo

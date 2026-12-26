@@ -46,6 +46,12 @@ packages = ["dnsmasq", "hostapd", "iproute-tc", "iw", "tcpdump", "wireguard-tool
 packages = ["git-core", "tar"]
 restart = ["homebrew-setup.service"] # puts it in /home/linuxbrew when it is first merged
 
+# A real sudo, for a machine whose scripts call it: run0 takes its place on the others. The machine says who may use it, in
+# /etc/sudoers. sudo-rs is the one program that stays setuid: its package has su-rs too, which doesn't
+[sysext.sudo]
+packages = ["sudo-rs"]
+setuid = ["/usr/bin/sudo-rs"]
+
 # ---- For the workstation image alone ----
 
 # Files, Disks, Ghostty, Firefox Beta & GNOME's extensions
