@@ -7,7 +7,8 @@ on:
     branches: [main]
     paths: [extendah.toml, extensions/**, .github/workflows/sysexts.yaml]
   schedule:
-    - cron: "0 5 * * *" # nightly, for Fedora's updates: one that comes out the same isn't published again
+    # off the hour, when GitHub is busiest & may skip a run
+    - cron: "23 5 * * *" # nightly, for Fedora's updates: one that comes out the same isn't published again
   workflow_dispatch:
 permissions:
   contents: read

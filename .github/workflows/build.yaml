@@ -5,7 +5,8 @@ on:
     branches: [main]
     paths-ignore: [extendah.toml, extensions/**, .github/workflows/sysexts.yaml] # sysexts.yaml publishes those
   schedule:
-    - cron: "0 20 * * 5" # weekly, for upstream updates
+    # off the hour, when GitHub is busiest & may skip a run
+    - cron: "23 20 * * 5" # weekly, for upstream updates
   workflow_dispatch:
 permissions:
   contents: read
