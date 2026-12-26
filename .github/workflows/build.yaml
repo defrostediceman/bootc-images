@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   lint:
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       skip: ${{ steps.scope.outputs.skip }}
@@ -129,14 +129,14 @@ jobs:
   ci:
     if: always()
     needs: [lint, build]
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - run: ${{ needs.lint.result == 'success' && needs.build.result == (needs.lint.outputs.skip && 'skipped' || 'success') }}
   publish:
     needs: [ci]
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-24.04
     environment: publish
     timeout-minutes: 20
     permissions:
