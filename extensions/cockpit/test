@@ -21,3 +21,5 @@ swtpm_setup --tpm-state "$t" --tpm2 --pcr-banks sha256 --ecc --createek --create
 [[ -x /usr/libexec/virtiofsd ]] # & shared folders
 # & Secure Boot with Microsoft's keys, which Fedora's firmware for arm64 doesn't have
 [[ $(uname -m) != x86_64 || -s /usr/share/edk2/ovmf/OVMF_VARS_4M.secboot.qcow2 ]]
+# a backup, on an NFS share
+type restic mount.nfs4
