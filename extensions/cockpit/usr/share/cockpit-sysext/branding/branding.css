@@ -26,11 +26,13 @@
     --color-background: #101e29;
     --color-input-background: #1b2e3c;
     --color-border: #38566b;
+    --color-primary: #5fd4f5;
+    --color-primary-active: #95e3f9;
     --color-link: #5fd4f5;
     --color-link-active: #95e3f9;
 }
 
-/* the login page's logo & name */
+/* the login page's logo */
 #badge {
     inline-size: 212px;
     block-size: 80px;
@@ -42,6 +44,12 @@
     background: #5fd4f5;
 }
 
-#brand::before {
-    content: "novatron";
+/* dark letters on the bright button */
+.pf-v6-theme-dark .pf-v6-c-button.pf-m-primary {
+    color: #08121a;
+}
+
+/* the logo has the name already */
+#brand {
+    display: none;
 }
